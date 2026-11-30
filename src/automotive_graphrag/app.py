@@ -48,7 +48,7 @@ from .documents import (
     PageReview,
 )
 from .downloads import stage_downloads
-from .evidence import Evidence, evidence_page_label
+from .evidence import Evidence, added_by_line, evidence_page_label
 from .ground_truth import GroundTruthService
 from .indexing import IndexingService, condense_indexing_log, parse_indexing_progress
 from .evaluation.source_scoring import cited_sources, strip_citations
@@ -1332,6 +1332,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                     f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
                     f"章節：{item['section_name']} (`{item['section_id']}`)  \n"
                     + (f"版本：{item['variant']}  \n" if item.get("variant") else "")
+                    + added_by_line(item.get("added_by"))
                     + f"{identifier_text}{item['text']}"
                 )
         return ""

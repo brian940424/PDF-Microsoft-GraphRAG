@@ -45,6 +45,7 @@ from .connections import (
 from .evidence import Evidence, EvidenceService
 from .evaluation.classic_metrics import answer_term_scores, exact_match_score, f1_score, metric_max_over_ground_truths
 from .duplicate_passages import PageEquivalence, with_duplicate_citations
+from .entity_citations import with_entity_citations
 from .evaluation.source_scoring import DEFAULT_SOURCE_WEIGHT, combined_score, source_score
 from .projects import ProjectError, ProjectStore
 from .question_sets import (
@@ -1551,6 +1552,7 @@ class RetrievalExperimentService:
             if method in EVIDENCE_METHODS or method == EXPERIMENT_AGENTIC_METHOD:
                 try:
                     text_units = None
+                    entities = None
                     if os.environ.get("GRAPHRAG_ENABLE_INDEX_CACHE", "true").strip().lower() not in {"0", "false", "no", "off"}:
                         try:
                             from .graph_index_cache import GraphIndexManager
@@ -1559,10 +1561,16 @@ class RetrievalExperimentService:
                                 project_id, self.projects.path_for(project_id),
                             )
                             text_units = dataframes.get("text_units")
+                            entities = dataframes.get("entities")
                         except Exception:
                             text_units = None
+                            entities = None
                     retrieved_evidence = self._resolved_evidence(project_id, context, text_units)
                     if answer and retrieved_evidence:
+                        retrieved_evidence, _ = with_entity_citations(
+                            self.projects, project_id, answer, retrieved_evidence, context,
+                            entities=entities, text_units=text_units,
+                        )
                         retrieved_evidence, _ = with_duplicate_citations(
                             self.projects, project_id, answer, retrieved_evidence, context,
                             text_units=text_units,

@@ -27,6 +27,7 @@ from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
+from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
 from .evidence import Evidence, EvidenceService
 from .llm_usage import ANSWER_CHECK_STAGE, QUERY_REWRITE_STAGE, SEARCH_STAGE, tag_calls, usage_metadata
 from .projects import ProjectError, ProjectStore
@@ -236,6 +237,7 @@ class QueryService:
                     "settings_sha256": execution_metadata["settings_sha256"],
                     "answer_prompt_version": ANSWER_PROMPT_VERSION,
                     "local_ranking_version": LOCAL_RANKING_VERSION,
+                    "entity_citation_version": ENTITY_CITATION_VERSION,
                     **global_prefilter_scope,
                 },
                 "normalized_query": normalize_query(prompt),
@@ -286,6 +288,7 @@ class QueryService:
                     "settings_sha256": execution_metadata["settings_sha256"],
                     "answer_prompt_version": ANSWER_PROMPT_VERSION,
                     "local_ranking_version": LOCAL_RANKING_VERSION,
+                    "entity_citation_version": ENTITY_CITATION_VERSION,
                     "strategy_params": dict(global_prefilter_scope), "portal_defaults": portal_defaults,
                     "safety_filter_version": 1,
                 }
@@ -489,6 +492,17 @@ class QueryService:
         if requested_method == AGENTIC_METHOD and answer:
             answer = self._align_agentic_citations(answer, context, evidence)
         if answer and evidence:
+            try:
+                evidence, entity_added = with_entity_citations(
+                    self.projects, project_id, answer, evidence, context,
+                    entities=(index_dataframes or {}).get("entities"),
+                    text_units=(index_dataframes or {}).get("text_units"),
+                )
+            except (ProjectError, OSError, ValueError, KeyError) as exc:
+                execution_metadata["entity_citations_error"] = str(exc)
+            else:
+                if entity_added:
+                    execution_metadata["entity_citations"] = entity_added
             try:
                 evidence, added = with_duplicate_citations(
                     self.projects, project_id, answer, evidence, context,
