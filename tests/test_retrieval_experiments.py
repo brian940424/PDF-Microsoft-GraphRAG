@@ -1412,6 +1412,41 @@ class RetrievalExperimentTests(unittest.TestCase):
         self.assertEqual(ui_service.load("ui-project")["groups"], [])
 
 
+class SavedSourceScoreMigrationTests(unittest.TestCase):
+    """Kept apart from ``RetrievalExperimentTests``, whose setUp needs a sample question set file."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        projects = ProjectStore(Path(self.temp.name) / "projects")
+        projects.create(project_id="project", display_name="測試專案", vehicle_name="一般", manual_version="v1")
+        connections = ConnectionSettings(projects.root)
+        self.service = RetrievalExperimentService(
+            projects, QuestionSetService(projects), connections, FakeJudge(),  # type: ignore[arg-type]
+            query_function=lambda *args: ("", {}),
+        )
+
+    def test_saved_partial_page_hits_are_raised_to_document_only_on_load(self):
+        path = self.service._path("project")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"run": {
+            "groups": [{"group_id": "G01", "question_count": 2}],
+            "results": [  # pre-F-73: 1 of 4 gold pages hit scored 0.25
+                {"group_id": "G01", "question_id": "Q1", "evaluation_result": 1, "source_score": 0.25},
+                {"group_id": "G01", "question_id": "Q2", "evaluation_result": 2, "source_score": 1.0},
+            ],
+        }}), encoding="utf-8")
+
+        target = "automotive_graphrag.retrieval_experiments.project_document_only_score"
+        with patch(target, return_value=0.0):  # single-document project: plain recall kept
+            run = self.service.load("project")["run"]
+        self.assertEqual([item["source_score"] for item in run["results"]], [0.25, 1.0])
+        with patch(target, return_value=0.5):
+            run = self.service.load("project")["run"]
+        self.assertEqual([item["source_score"] for item in run["results"]], [0.5, 1.0])
+        self.assertEqual(run["groups"][0]["average_source_score"], 0.75)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -46,7 +46,7 @@ from .evidence import Evidence, EvidenceService
 from .evaluation.classic_metrics import answer_term_scores, exact_match_score, f1_score, metric_max_over_ground_truths
 from .duplicate_passages import PageEquivalence, with_duplicate_citations
 from .entity_citations import with_entity_citations
-from .evaluation.source_scoring import DEFAULT_SOURCE_WEIGHT, combined_score, source_score
+from .evaluation.source_scoring import DEFAULT_SOURCE_WEIGHT, combined_score, partial_hit_floor, source_score
 from .projects import ProjectError, ProjectStore
 from .question_sets import (
     ANSWER_SCOPE_LABELS, ANSWER_SCOPES, DESIGN_STRATEGIES, DESIGN_STRATEGY_LABELS, UNCLASSIFIED_LABEL,
@@ -413,7 +413,15 @@ class RetrievalExperimentService:
             group["strategy_parameters"] = normalized
         run = value.get("run")
         if isinstance(run, dict):
+            document_only_score = (
+                project_document_only_score(self.projects, project_id) if run.get("results") else 0.0
+            )
             for item in run.get("results", []):
+                # Partial page hits saved before F-73 scored below the document-only credit.
+                source = item.get("source_score")
+                if isinstance(source, (int, float)) and partial_hit_floor(source, document_only_score) != source:
+                    item["source_score"] = partial_hit_floor(source, document_only_score)
+                    migrated = True
                 old = item.get("evaluation_result")
                 grade = self._parse_grade(old)
                 if grade is not None and old != grade:

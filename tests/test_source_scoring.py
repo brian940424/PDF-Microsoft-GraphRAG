@@ -6,6 +6,7 @@ from automotive_graphrag.evaluation.source_scoring import (
     cited_source_ids,
     cited_sources,
     combined_score,
+    partial_hit_floor,
     source_score,
     strip_citations,
     validate_source_weight,
@@ -123,10 +124,33 @@ class SourceScoreTests(unittest.TestCase):
         self.assertEqual(source_score("[Data: Sources (1)]", retrieved, [gold((12,))]), 0.5)
 
     def test_page_recall_over_multiple_gold_pages(self) -> None:
-        retrieved = [evidence("1", 10), evidence("2", 40, rank=2)]
+        retrieved = [evidence("1", 10), evidence("2", 20, rank=2), evidence("3", 40, rank=3)]
+        # Single-document projects (no document-only credit) keep the plain recall.
         self.assertAlmostEqual(
-            source_score("[Data: Sources (1)]", retrieved, [gold((10, 20, 30))]), 0.3333
+            source_score("[Data: Sources (1)]", retrieved, [gold((10, 20, 30))], 0.0), 0.3333
         )
+        self.assertAlmostEqual(
+            source_score("[Data: Sources (1, 2)]", retrieved, [gold((10, 20, 30))]), 0.6667
+        )
+        self.assertEqual(source_score("[Data: Sources (1, 2)]", retrieved, [gold((10, 20))]), 1.0)
+
+    def test_partial_page_hit_never_scores_below_document_only(self) -> None:
+        # F-73: 1 of 3 gold pages (0.333) used to score below the wrong page of the right document (0.5).
+        retrieved = [evidence("1", 10), evidence("2", 40, rank=2)]
+        self.assertEqual(source_score("[Data: Sources (1)]", retrieved, [gold((10, 20, 30))]), 0.5)
+        self.assertEqual(source_score("[Data: Sources (2)]", retrieved, [gold((10, 20, 30))]), 0.5)
+        self.assertEqual(
+            source_score("[Data: Sources (1)]", retrieved, [gold((10, 20, 30, 60))]), 0.5
+        )
+
+    def test_partial_hit_floor_on_saved_scores(self) -> None:
+        self.assertEqual(partial_hit_floor(0.3333), 0.5)
+        self.assertEqual(partial_hit_floor(0.25, 0.5), 0.5)
+        self.assertEqual(partial_hit_floor(0.6667), 0.6667)
+        self.assertEqual(partial_hit_floor(1.0), 1.0)
+        self.assertEqual(partial_hit_floor(0.0), 0.0)
+        self.assertIsNone(partial_hit_floor(None))
+        self.assertEqual(partial_hit_floor(0.3333, 0.0), 0.3333)
 
     def test_wrong_document_or_no_citation_scores_zero(self) -> None:
         retrieved = [evidence("1", 10, "B.pdf"), evidence("2", 10, rank=2)]

@@ -111,7 +111,8 @@ def source_score(
 
     * No gold answer sources, or no retrieved text units (e.g. Global Search reports): None.
     * Gold pages: recall of gold pages hit by a cited page (±``PAGE_TOLERANCE``) in the same
-      document; when no page is hit but a cited source is in a gold document, ``document_only_score``.
+      document, at least ``document_only_score`` once any page is hit (``partial_hit_floor``);
+      when no page is hit but a cited source is in a gold document, ``document_only_score``.
     * Gold documents without pages: 1.0 when any cited source is in that document.
     * An answer that cites nothing resolvable scores 0.
     * ``equivalent_pages(document, gold_page, cited_page)``: a cited page with the same text as a
@@ -145,9 +146,22 @@ def source_score(
         for document, page in gold_pages
     )
     recall = hits / len(gold_pages)
-    if recall == 0 and document_hit:
-        return document_only_score
-    return round(recall, 4)
+    if recall == 0:
+        return document_only_score if document_hit else 0.0
+    return partial_hit_floor(round(recall, 4), document_only_score)
+
+
+def partial_hit_floor(score: float | None, document_only_score: float = DOCUMENT_ONLY_SCORE) -> float | None:
+    """A score that hits at least one gold page never falls below ``document_only_score`` (F-73).
+
+    Hitting 1 of 3 gold pages (recall 0.333) used to score below citing the right document on
+    the wrong page (0.5). Saved scores strictly between 0 and ``document_only_score`` can only
+    come from such a partial hit, so applying this to a stored score gives the current rule
+    without the original evidence. Single-document projects pass 0 and are unchanged.
+    """
+    if score is None or score <= 0:
+        return score
+    return max(score, document_only_score)
 
 
 def combined_score(

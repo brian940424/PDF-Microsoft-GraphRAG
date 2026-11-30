@@ -998,6 +998,29 @@ class AutomaticEvaluationServiceTests(unittest.TestCase):
         self.assertEqual(loaded.average_combined_score, loaded.average_score)
         self.assertEqual([item.final_score for item in loaded.items], [0.0, 1.0])
 
+    def test_saved_partial_page_hits_are_raised_to_document_only_on_load(self) -> None:
+        service = AutomaticEvaluationService(
+            self.store, self.question_sets, self.connections, FakeJudge([self.judged()])
+        )
+        service.evaluate("L33-SM3E", self.question_set_id)
+        path = service._path("L33-SM3E", self.question_set_id)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved["average_source_score"] = 0.1667  # stale average from the pre-F-73 rule
+        for item, source in zip(saved["items"], (0.3333, 0.0)):
+            item["source_score"] = source
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+
+        target = "automotive_graphrag.automatic_evaluation.project_document_only_score"
+        with patch(target, return_value=0.5):
+            loaded = service.last_result("L33-SM3E", self.question_set_id)
+        self.assertEqual([item.source_score for item in loaded.items], [0.5, 0.0])
+        self.assertEqual(loaded.average_source_score, 0.25)
+        with patch(target, return_value=0.0):  # single-document project: plain recall kept
+            loaded = service.last_result("L33-SM3E", self.question_set_id)
+        self.assertEqual([item.source_score for item in loaded.items], [0.3333, 0.0])
+        # Loading never rewrites the saved record.
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), saved)
+
     def test_manual_score_edit_overrides_average_and_keeps_judge_scores(self) -> None:
         service = AutomaticEvaluationService(
             self.store, self.question_sets, self.connections, FakeJudge([self.judged()])

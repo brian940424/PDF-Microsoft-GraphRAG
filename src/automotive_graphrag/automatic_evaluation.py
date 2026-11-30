@@ -32,6 +32,7 @@ from .evaluation.source_scoring import (
     DOCUMENT_ONLY_SCORE,
     combined_score,
     cited_sources,
+    partial_hit_floor,
     source_score,
     strip_citations,
     validate_source_weight,
@@ -710,6 +711,7 @@ class AutomaticEvaluationService:
         # Migrate records written by the former scored/evidence-based judge.
         raw_items = value.pop("items", [])
         source_weight = float(value.get("source_weight", DEFAULT_SOURCE_WEIGHT))
+        document_only_score = project_document_only_score(self.projects, project_id) if raw_items else 0.0
         migrated_items = []
         for item in raw_items:
             if "is_correct" not in item:
@@ -720,6 +722,8 @@ class AutomaticEvaluationService:
                 }
             item = {key: value for key, value in item.items() if key in AutomaticEvaluationItem.__dataclass_fields__}
             item["judges"] = judge_scores_from_dicts(item.get("judges"))
+            # Partial page hits saved before F-73 scored below the document-only credit.
+            item["source_score"] = partial_hit_floor(item.get("source_score"), document_only_score)
             # Rescored on load so records from the former weighted formula match the current rule.
             migrated_items.append(self._with_combined(AutomaticEvaluationItem(**item), source_weight))
         raw_classic_items = value.pop("classic_items", [])
@@ -750,6 +754,7 @@ class AutomaticEvaluationService:
             value["average_score"] = self._average_item_score(migrated_items)
         if value.get("enable_llm_judge", True):
             value["average_combined_score"] = self._average_final_score(migrated_items)
+            value["average_source_score"] = self._mean_present(item.source_score for item in migrated_items)
         if "judge_average_scores" not in value:
             value["judge_average_scores"], value["disagreement_count"] = judge_panel_summary(
                 migrated_items, lambda item: item.judges
