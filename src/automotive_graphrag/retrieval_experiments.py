@@ -45,7 +45,8 @@ from .connections import (
 from .evidence import Evidence, EvidenceService
 from .evaluation.classic_metrics import answer_term_scores, exact_match_score, f1_score, metric_max_over_ground_truths
 from .duplicate_passages import PageEquivalence, with_duplicate_citations
-from .evaluation.source_scoring import DEFAULT_SOURCE_WEIGHT, combined_score, source_score
+from .entity_citations import with_entity_citations
+from .evaluation.source_scoring import DEFAULT_SOURCE_WEIGHT, combined_score, partial_hit_floor, source_score
 from .projects import ProjectError, ProjectStore
 from .question_sets import (
     ANSWER_SCOPE_LABELS, ANSWER_SCOPES, DESIGN_STRATEGIES, DESIGN_STRATEGY_LABELS, UNCLASSIFIED_LABEL,
@@ -412,7 +413,15 @@ class RetrievalExperimentService:
             group["strategy_parameters"] = normalized
         run = value.get("run")
         if isinstance(run, dict):
+            document_only_score = (
+                project_document_only_score(self.projects, project_id) if run.get("results") else 0.0
+            )
             for item in run.get("results", []):
+                # Partial page hits saved before F-73 scored below the document-only credit.
+                source = item.get("source_score")
+                if isinstance(source, (int, float)) and partial_hit_floor(source, document_only_score) != source:
+                    item["source_score"] = partial_hit_floor(source, document_only_score)
+                    migrated = True
                 old = item.get("evaluation_result")
                 grade = self._parse_grade(old)
                 if grade is not None and old != grade:
@@ -494,9 +503,9 @@ class RetrievalExperimentService:
     def import_question_sets_with_errors(
         self, project_id: str, filepaths: Sequence[str | Path]
     ) -> tuple[list[object], list[str]]:
-        """Import JSON files and add them to the experiment's question sets; nothing is deleted."""
+        """Import JSON or CSV files and add them to the experiment's question sets; nothing is deleted."""
         if not filepaths:
-            raise ProjectError("請至少選擇一份 JSON 題目集")
+            raise ProjectError("請至少選擇一份 JSON 或 CSV 題目集")
         current = self.load(project_id)
         old_ids = self._normalize_question_set_ids(
             current.get("question_set_ids") or current.get("question_set_id")
@@ -728,7 +737,7 @@ class RetrievalExperimentService:
         project = self.projects.get(project_id)
         question_set_ids = self._normalize_question_set_ids(question_set_id)
         if not question_set_ids:
-            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 題目集")
+            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 或 CSV 題目集")
         question_sets = [self.question_sets.get(project_id, item) for item in question_set_ids]
         if project.status != "INDEXED":
             raise ProjectError("專案尚未完成 GraphRAG 建圖")
@@ -1551,6 +1560,7 @@ class RetrievalExperimentService:
             if method in EVIDENCE_METHODS or method == EXPERIMENT_AGENTIC_METHOD:
                 try:
                     text_units = None
+                    entities = None
                     if os.environ.get("GRAPHRAG_ENABLE_INDEX_CACHE", "true").strip().lower() not in {"0", "false", "no", "off"}:
                         try:
                             from .graph_index_cache import GraphIndexManager
@@ -1559,10 +1569,16 @@ class RetrievalExperimentService:
                                 project_id, self.projects.path_for(project_id),
                             )
                             text_units = dataframes.get("text_units")
+                            entities = dataframes.get("entities")
                         except Exception:
                             text_units = None
+                            entities = None
                     retrieved_evidence = self._resolved_evidence(project_id, context, text_units)
                     if answer and retrieved_evidence:
+                        retrieved_evidence, _ = with_entity_citations(
+                            self.projects, project_id, answer, retrieved_evidence, context,
+                            entities=entities, text_units=text_units,
+                        )
                         retrieved_evidence, _ = with_duplicate_citations(
                             self.projects, project_id, answer, retrieved_evidence, context,
                             text_units=text_units,

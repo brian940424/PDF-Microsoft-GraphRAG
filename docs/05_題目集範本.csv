@@ -1,0 +1,10 @@
+﻿number,question,expected_answer,answer_aliases,design_strategy,answer_scope,question_sources,answer_sources
+1,前碟煞來令片新品的標準厚度是多少？磨到多薄就必須更換？,新品標準厚度 11.0 mm（0.433 in），磨耗極限厚度 2.0 mm（0.079 in）。,新品 11.0 mm，極限 2.0 mm,basic,single_page,BR.pdf:49,BR.pdf:49
+2,煞車系統排氣時，乙烯管要先接在哪一個卡鉗？每個卡鉗的排氣步驟是什麼？,"1. 作業前將點火開關轉至 OFF，並拔開 ABS 作動器與電子單元（控制單元）的接頭，或拆下電瓶負極。
+2. 將乙烯管接到右後卡鉗的排氣閥。
+3. 將煞車踏板完全踩到底 10 次。
+4. 踩住煞車踏板，鬆開排氣閥排出管路中的空氣，然後立即鎖緊。
+5. 重複步驟 3、4，直到管路中沒有空氣。
+6. 將排氣閥鎖到規定扭力（前碟煞參照 BR-36，後碟煞參照 BR-39）。
+排氣時要注意主缸的油位。",,basic,cross_page,BR.pdf:14,BR.pdf:14-15
+3,拆卸煞車踏板總成時，必須先拆下哪一個其他踏板總成？拆下的那個總成在處理上有什麼限制？,拆煞車踏板總成的第 2 步要先拆下加速踏板（參照 ACC-3）。加速踏板總成不可分解、不可摔落或撞擊，也不可接觸水。,,local,cross_document,BR.pdf:18,BR.pdf:18; ACC.pdf:3

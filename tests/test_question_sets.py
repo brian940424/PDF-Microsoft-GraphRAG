@@ -379,6 +379,108 @@ class QuestionSetServiceTests(unittest.TestCase):
         self.assertIn("questions[0].design_strategy：必須是 basic、local、global、drift 之一", message)
         self.assertIn("questions[1].answer_scope：必須是 single_page、cross_page、cross_document 之一", message)
 
+    def write_csv(self, text: str, encoding: str = "utf-8-sig") -> Path:
+        path = self.root / "出題.csv"
+        path.write_bytes(text.encode(encoding))
+        return path
+
+    def test_imports_csv_question_set_with_sources_aliases_and_labels(self) -> None:
+        path = self.write_csv(
+            "number,question,expected_answer,answer_aliases,design_strategy,answer_scope,question_sources,answer_sources\r\n"
+            '1,"卡紙時,要注意什麼？","定影器很燙","剛列印後很燙｜請勿觸摸",Basic,跨頁,A.pdf:96,"A.pdf：96, 97；B.pdf:12-14"\r\n'
+            ",,,,,,,\r\n"
+            '2,"多行\n題目",答案二,,,,,\r\n'
+        )
+
+        imported = self.service.import_file("L33-SM3E", path)
+
+        self.assertEqual(imported.name, "出題")
+        first, second = imported.questions
+        self.assertEqual((first.question_id, first.question), ("Q0001", "卡紙時,要注意什麼？"))
+        self.assertEqual(first.answer_aliases, ("剛列印後很燙", "請勿觸摸"))
+        self.assertEqual((first.design_strategy, first.answer_scope, first.answer_scope_inferred), ("basic", "cross_page", False))
+        self.assertEqual(
+            [(item.document_name, item.pages) for item in first.question_source_evidence], [("A.pdf", (96,))]
+        )
+        self.assertEqual(
+            [(item.document_name, item.pages) for item in first.answer_source_evidence],
+            [("A.pdf", (96, 97)), ("B.pdf", (12, 13, 14))],
+        )
+        self.assertEqual((second.question, second.answer_source_evidence, second.answer_scope), ("多行\n題目", (), ""))
+
+    def test_csv_errors_name_spreadsheet_rows(self) -> None:
+        path = self.write_csv(
+            "number,question,expected_answer,answer_sources\n"
+            "1,問題一,,A.pdf:3\n"
+            "1,問題二,答案,A.pdf\n"
+            "x,問題三,答案,A.pdf:2-1\n"
+        )
+
+        with self.assertRaises(ProjectError) as raised:
+            self.service.import_file("L33-SM3E", path)
+
+        message = str(raised.exception)
+        self.assertIn("題目集 CSV 格式錯誤", message)
+        self.assertIn("第 3 列 answer_sources：「A.pdf」要寫成「檔名:頁碼」", message)
+        self.assertIn("第 4 列 answer_sources：「A.pdf:2-1」的頁碼範圍「2-1」不正確", message)
+        self.assertNotIn("questions[", message)
+
+        path = self.write_csv("number,question,expected_answer\n1,問題一,\n1,問題二,答案\nx,問題三,答案\n")
+        with self.assertRaises(ProjectError) as raised:
+            self.service.import_file("L33-SM3E", path)
+        message = str(raised.exception)
+        self.assertIn("第 2 列 expected_answer：必須是非空白字串", message)
+        self.assertIn("第 3 列 number：重複題號 1", message)
+        self.assertIn("第 4 列 number：必須是正整數", message)
+        self.assertEqual(self.service.list("L33-SM3E"), [])
+
+    def test_csv_rejects_bad_header_and_non_utf8(self) -> None:
+        with self.assertRaises(ProjectError) as raised:
+            self.service.import_file("L33-SM3E", self.write_csv("number,題目,expected_answer\n1,問題,答案\n"))
+        self.assertIn("不支援的欄位：題目", str(raised.exception))
+        self.assertIn("缺少必填欄位：question", str(raised.exception))
+
+        with self.assertRaises(ProjectError) as raised:
+            self.service.import_file(
+                "L33-SM3E", self.write_csv("number,question,expected_answer\n1,問題,答案\n", encoding="big5")
+            )
+        self.assertIn("CSV UTF-8", str(raised.exception))
+
+    def test_csv_export_round_trips_through_import(self) -> None:
+        question_set = self.service.create_with_questions(
+            "L33-SM3E",
+            "CSV 匯出",
+            [
+                BatchQuestion(
+                    "Q0001",
+                    "問題，含逗號",
+                    reference_answer="答案\n第二行",
+                    answer_aliases=("別名一", "別名二"),
+                    question_source_evidence=(GoldEvidence("維修手冊.pdf", (12,), (), "維修手冊.pdf"),),
+                    answer_source_evidence=(
+                        GoldEvidence("維修手冊.pdf", (12, 13, 14, 20), (), "維修手冊.pdf"),
+                        GoldEvidence("零件手冊.pdf", (27,), (), "零件手冊.pdf"),
+                    ),
+                    design_strategy="drift",
+                    answer_scope="cross_document",
+                )
+            ],
+        )
+
+        csv_path = self.service.export_csv("L33-SM3E", question_set.question_set_id)
+
+        raw = csv_path.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("維修手冊.pdf:12-14,20; 零件手冊.pdf:27", raw.decode("utf-8-sig"))
+        imported = self.service.import_file("L33-SM3E", csv_path)
+        original, reloaded = question_set.questions[0], imported.questions[0]
+        for field in ("question", "reference_answer", "answer_aliases", "design_strategy", "answer_scope"):
+            self.assertEqual(getattr(reloaded, field), getattr(original, field), field)
+        self.assertEqual(
+            [(item.document_name, item.pages) for item in reloaded.answer_source_evidence],
+            [("維修手冊.pdf", (12, 13, 14, 20)), ("零件手冊.pdf", (27,))],
+        )
+
     def test_old_saved_question_sets_without_design_fields_still_load(self) -> None:
         imported = self.service.import_file("L33-SM3E", self.write_question_set(self.valid_value()))
         path = self.store.path_for("L33-SM3E") / "question_sets" / f"{imported.question_set_id}.json"

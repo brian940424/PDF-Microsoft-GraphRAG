@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
+import re
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass, replace
@@ -25,6 +28,16 @@ ANSWER_SCOPES = ("single_page", "cross_page", "cross_document")
 DESIGN_STRATEGY_LABELS = {"basic": "Basic", "local": "Local", "global": "Global", "drift": "DRIFT"}
 ANSWER_SCOPE_LABELS = {"single_page": "單頁", "cross_page": "跨頁", "cross_document": "跨檔案"}
 UNCLASSIFIED_LABEL = "未分類"
+
+# CSV question sets (F-74): one row per question; sources are written as "file:pages; file:pages".
+CSV_COLUMNS = (
+    "number", "question", "expected_answer", "answer_aliases",
+    "design_strategy", "answer_scope", "question_sources", "answer_sources",
+)
+CSV_REQUIRED_COLUMNS = ("number", "question", "expected_answer")
+CSV_ALIAS_SEPARATOR = "｜"
+_CSV_SCOPE_ALIASES = {"單頁": "single_page", "跨頁": "cross_page", "跨檔案": "cross_document"}
+_CSV_MAX_PAGE_RANGE = 500
 
 
 def infer_answer_scope(sources: Sequence["GoldEvidence"]) -> str:
@@ -141,13 +154,16 @@ class QuestionSetService:
     def import_file(self, project_id: str, source: str | Path) -> QuestionSet:
         self.projects.get(project_id)
         path = Path(source)
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError as exc:
-            raise ProjectError("找不到題目集檔案") from exc
-        except json.JSONDecodeError as exc:
-            raise ProjectError(f"JSON 格式錯誤：第 {exc.lineno} 行第 {exc.colno} 欄，{exc.msg}") from exc
-        name, description, questions = self._validate(value)
+        if path.suffix.lower() == ".csv":
+            name, description, questions = self._read_csv_question_set(path)
+        else:
+            try:
+                value = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError as exc:
+                raise ProjectError("找不到題目集檔案") from exc
+            except json.JSONDecodeError as exc:
+                raise ProjectError(f"JSON 格式錯誤：第 {exc.lineno} 行第 {exc.colno} 欄，{exc.msg}") from exc
+            name, description, questions = self._validate(value)
         if name == "匯入題目集":
             name = path.stem
         now = datetime.now(timezone.utc).isoformat()
@@ -423,6 +439,159 @@ class QuestionSetService:
             json.dumps(self.to_question_set_json(question_set.questions), ensure_ascii=False, indent=2) + "\n",
         )
         return json_path
+
+    def export_csv(self, project_id: str, question_set_id: str) -> Path:
+        question_set = self.get(project_id, question_set_id)
+        csv_path = self.projects.path_for(project_id) / "exports" / f"{question_set_id}.csv"
+        # utf-8-sig so Excel opens the Chinese text correctly; the importer strips the BOM again.
+        self._atomic_text(csv_path, "\ufeff" + self.to_question_set_csv(question_set.questions))
+        return csv_path
+
+    @staticmethod
+    def to_question_set_csv(questions: Sequence[BatchQuestion]) -> str:
+        """Serialize a question set as the CSV that import_file reads back."""
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(CSV_COLUMNS), lineterminator="\r\n")
+        writer.writeheader()
+        for row in QuestionSetService.to_question_set_json(questions)["questions"]:
+            writer.writerow({
+                "number": row["number"],
+                "question": row["question"],
+                "expected_answer": row["expected_answer"],
+                "answer_aliases": CSV_ALIAS_SEPARATOR.join(row["answer_aliases"]),
+                "design_strategy": row.get("design_strategy", ""),
+                "answer_scope": row.get("answer_scope", ""),
+                "question_sources": QuestionSetService._format_csv_sources(row["question_sources"]),
+                "answer_sources": QuestionSetService._format_csv_sources(row["answer_sources"]),
+            })
+        return buffer.getvalue()
+
+    @staticmethod
+    def _format_csv_sources(sources: Sequence[Mapping[str, object]]) -> str:
+        parts = []
+        for source in sources:
+            pages = sorted(set(source["pages"]))
+            spans: list[str] = []
+            start = previous = pages[0]
+            for page in [*pages[1:], None]:
+                if page is not None and page == previous + 1:
+                    previous = page
+                    continue
+                spans.append(str(start) if start == previous else f"{start}-{previous}")
+                if page is not None:
+                    start = previous = page
+            parts.append(f"{source['document_name']}:{','.join(spans)}")
+        return "; ".join(parts)
+
+    @staticmethod
+    def _read_csv_question_set(path: Path) -> tuple[str, str, list[BatchQuestion]]:
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError as exc:
+            raise ProjectError("找不到題目集檔案") from exc
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ProjectError(
+                "CSV 必須是 UTF-8 編碼。Excel 請用「另存新檔」選「CSV UTF-8（逗號分隔）(*.csv)」"
+            ) from exc
+        reader = csv.reader(io.StringIO(text, newline=""))
+        try:
+            rows = list(reader)
+        except csv.Error as exc:
+            raise ProjectError(f"CSV 格式錯誤：第 {reader.line_num} 行，{exc}") from exc
+        if not rows:
+            raise ProjectError("CSV 是空的：第 1 列必須是欄位名稱")
+        header = [cell.strip().lstrip("\ufeff") for cell in rows[0]]
+        errors: list[str] = []
+        unknown = [name for name in header if name and name not in CSV_COLUMNS]
+        if unknown:
+            errors.append("不支援的欄位：" + "、".join(unknown) + "（可用欄位：" + "、".join(CSV_COLUMNS) + "）")
+        duplicated = sorted({name for name in header if name and header.count(name) > 1})
+        if duplicated:
+            errors.append("欄位名稱重複：" + "、".join(duplicated))
+        missing = [name for name in CSV_REQUIRED_COLUMNS if name not in header]
+        if missing:
+            errors.append("缺少必填欄位：" + "、".join(missing))
+        if errors:
+            raise ProjectError("題目集 CSV 格式錯誤：\n- " + "\n- ".join(errors))
+
+        records: list[dict[str, object]] = []
+        row_numbers: list[int] = []
+        for row_number, cells in enumerate(rows[1:], start=2):
+            if not any(cell.strip() for cell in cells):
+                continue
+            location = f"第 {row_number} 列"
+            if len(cells) > len(header) and any(cell.strip() for cell in cells[len(header):]):
+                errors.append(f"{location}：儲存格比欄位名稱多，請檢查內容中的逗號是否有用引號包住")
+            values = {name: (cells[index].strip() if index < len(cells) else "") for index, name in enumerate(header) if name}
+            number_text = values.get("number", "")
+            record: dict[str, object] = {
+                "number": int(number_text) if number_text.isdigit() else number_text,
+                "question": values.get("question", ""),
+                "expected_answer": values.get("expected_answer", ""),
+                "answer_aliases": [
+                    alias.strip()
+                    for alias in re.split(r"[｜|]", values.get("answer_aliases", ""))
+                    if alias.strip()
+                ],
+            }
+            strategy = values.get("design_strategy", "").lower()
+            if strategy:
+                record["design_strategy"] = strategy
+            scope = values.get("answer_scope", "")
+            if scope:
+                record["answer_scope"] = _CSV_SCOPE_ALIASES.get(scope, scope.lower())
+            for field in ("question_sources", "answer_sources"):
+                try:
+                    record[field] = QuestionSetService._parse_csv_sources(values.get(field, ""))
+                except ProjectError as exc:
+                    errors.append(f"{location} {field}：{exc}")
+                    record[field] = []
+            records.append(record)
+            row_numbers.append(row_number)
+        if not records and not errors:
+            errors.append("CSV 沒有題目：第 2 列起每列一題")
+        if errors:
+            raise ProjectError("題目集 CSV 格式錯誤：\n- " + "\n- ".join(errors))
+        try:
+            return QuestionSetService._validate({"questions": records})
+        except ProjectError as exc:
+            # _validate names rows by array position; point CSV authors at spreadsheet rows instead.
+            message = str(exc).replace("題目集格式錯誤", "題目集 CSV 格式錯誤", 1)
+            message = re.sub(
+                r"questions\[(\d+)\]\.?",
+                lambda match: f"第 {row_numbers[int(match.group(1))]} 列 ",
+                message,
+            )
+            raise ProjectError(message) from exc
+
+    @staticmethod
+    def _parse_csv_sources(text: str) -> list[dict[str, object]]:
+        """Parse "a.pdf:96,97; b.pdf:12-14" into document_name/pages sources."""
+        sources: list[dict[str, object]] = []
+        for part in re.split(r"[;；\n]", text):
+            part = part.strip()
+            if not part:
+                continue
+            document_name, separator, pages_text = part.replace("：", ":").rpartition(":")
+            document_name = document_name.strip()
+            if not separator or not document_name or not pages_text.strip():
+                raise ProjectError(f"「{part}」要寫成「檔名:頁碼」，例如 manual.pdf:12,13 或 manual.pdf:12-14")
+            pages: list[int] = []
+            for token in re.split(r"[,，、\s]+", pages_text.strip()):
+                if not token:
+                    continue
+                match = re.fullmatch(r"(\d+)\s*(?:[-–~～]\s*(\d+))?", token)
+                if not match:
+                    raise ProjectError(f"「{part}」的頁碼「{token}」不是正整數或 起-迄 範圍")
+                start = int(match.group(1))
+                end = int(match.group(2) or start)
+                if start < 1 or end < start or end - start >= _CSV_MAX_PAGE_RANGE:
+                    raise ProjectError(f"「{part}」的頁碼範圍「{token}」不正確")
+                pages.extend(range(start, end + 1))
+            sources.append({"document_name": document_name, "pages": list(dict.fromkeys(pages))})
+        return sources
 
     @staticmethod
     def to_question_set_json(questions: Sequence[BatchQuestion]) -> dict[str, object]:

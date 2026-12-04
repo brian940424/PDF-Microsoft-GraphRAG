@@ -37,6 +37,19 @@ class Evidence:
         object.__setattr__(self, "pages", tuple(int(page) for page in self.pages))
 
 
+ADDED_BY_LABELS = {
+    "duplicate_passage": "程式補入：回答用到的段落在其他頁重複出現",
+    "entity_citation": "程式補入：回答引用的實體出自此段（實體描述是建圖時的摘要，請核對原文）",
+}
+
+
+def added_by_line(added_by: object) -> str:
+    """Markdown line telling the reader that code, not retrieval, added this evidence."""
+    if not added_by:
+        return ""
+    return f"來源：{ADDED_BY_LABELS.get(str(added_by), f'程式補入（{added_by}）')}  \n"
+
+
 def evidence_page_label(evidence: Evidence) -> str | None:
     """Format one or multiple original PDF pages for compact evidence tables."""
     pages = sorted(set(evidence.pages or ((evidence.page,) if evidence.page is not None else ())))
