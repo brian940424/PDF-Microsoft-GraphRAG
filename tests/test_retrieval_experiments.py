@@ -1247,7 +1247,7 @@ class RetrievalExperimentTests(unittest.TestCase):
         self.assertEqual(question_preview["headers"][0], "資料集")
         question_uploader = next(
             config for config in component_configs
-            if config.get("label") == "選擇要加入實驗的 JSON 題目集"
+            if config.get("label") == "選擇要加入實驗的題目集（JSON 或 CSV）"
         )
         self.assertEqual(question_uploader["file_count"], "multiple")
         question_selector = next(

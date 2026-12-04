@@ -2429,12 +2429,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         selected_ids = retrieval_experiments._normalize_question_set_ids(question_set_id)
         resolved_ids = saved_ids or selected_ids
         if not resolved_ids:
-            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 題目集")
+            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 或 CSV 題目集")
         return resolved_ids
 
     def import_experiment_questions(project_id: str | None, filepaths: str | list[str] | None):
         if not project_id or not filepaths:
-            return experiment_view(project_id, "❌ 請先開啟專案並選擇 JSON 題目集")
+            return experiment_view(project_id, "❌ 請先開啟專案並選擇 JSON 或 CSV 題目集")
         try:
             selected_files = filepaths if isinstance(filepaths, list) else [filepaths]
             imported, import_errors = retrieval_experiments.import_question_sets_with_errors(
@@ -3139,7 +3139,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def import_automatic_question_set(project_id, uploaded):
         if not project_id or not uploaded:
-            return "❌ 請先開啟專案並選擇 JSON 題目集", autoqa_rows_update([]), "", "", autoqa_rows_update([]), "尚未生成回答。", gr.update(interactive=False)
+            return "❌ 請先開啟專案並選擇 JSON 或 CSV 題目集", autoqa_rows_update([]), "", "", autoqa_rows_update([]), "尚未生成回答。", gr.update(interactive=False)
         source = uploaded if isinstance(uploaded, (str, Path)) else getattr(uploaded, "name", None)
         if not source:
             return "❌ 無法讀取上傳檔案", autoqa_rows_update([]), "", "", autoqa_rows_update([]), "尚未生成回答。", gr.update(interactive=False)
@@ -3172,14 +3172,15 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def export_automatic_question_set(project_id, question_set_id, rows):
         if not project_id or not question_set_id:
-            return "❌ 請先生成或匯入題目集", None
+            return "❌ 請先生成或匯入題目集", None, None
         try:
             save_autoqa_edits(project_id, question_set_id, rows)
             json_path = question_sets.export_json(project_id, question_set_id)
-            (json_path,) = stage_downloads((json_path,))
+            csv_path = question_sets.export_csv(project_id, question_set_id)
+            json_path, csv_path = stage_downloads((json_path, csv_path))
         except (ProjectError, ValueError) as exc:
-            return "❌ " + str(exc), None
-        return "✅ 已匯出目前編輯後的題目集 JSON", str(json_path)
+            return "❌ " + str(exc), None, None
+        return "✅ 已匯出目前編輯後的題目集 JSON／CSV（CSV 可用 Excel 修改後再匯入）", str(json_path), str(csv_path)
 
     def sampling_section_choices(project_id: str | None):
         if not project_id:
@@ -4955,8 +4956,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                     with gr.Row(equal_height=True, elem_classes=["file-action-row"]):
                         with gr.Group(elem_classes=["file-action-group"]):
                             autoqa_import_file = gr.File(
-                                label="匯入題目集 JSON",
-                                file_types=[".json"],
+                                label="匯入題目集（JSON 或 CSV）",
+                                file_types=[".json", ".csv"],
                                 type="filepath",
                                 height=70,
                                 elem_classes=["no-dashed-file"],
@@ -5003,7 +5004,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                                 height=70,
                                 elem_classes=["no-dashed-file"],
                             )
-                            autoqa_export_button = gr.Button("匯出目前題目集")
+                            autoqa_csv_export = gr.File(
+                                label="題目集 CSV（按匯出後顯示）",
+                                height=70,
+                                elem_classes=["no-dashed-file"],
+                            )
+                            autoqa_export_button = gr.Button("匯出目前題目集（JSON／CSV）")
                 autoqa_result = gr.Markdown()
                 autoqa_questions_table = gr.Dataframe(
                     headers=["題號", "題目", "正確答案", "題目來源（文件: 頁碼, 頁碼）", "答案來源（文件: 頁碼, 頁碼）"],
@@ -5175,7 +5181,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 experiment_question_set_selector = gr.Dropdown(
                     label="題目集（可多選）",
                     info="從此專案已儲存的題目集（與「3 自動問答測試」共用）選擇要實驗的資料集，再按「使用所選題目集」；"
-                    f"選「{AUTOQA_IMPORT_LABEL}」上傳新的 JSON。取消選取只從實驗移除，不會刪除題目集",
+                    f"選「{AUTOQA_IMPORT_LABEL}」上傳新的 JSON 或 CSV。取消選取只從實驗移除，不會刪除題目集",
                     choices=[],
                     multiselect=True,
                     interactive=True,
@@ -5186,15 +5192,16 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 experiment_question_sets_confirmation = gr.Checkbox(visible=False)
                 with gr.Column(visible=False) as experiment_import_section:
                     gr.Markdown(
-                        "可一次選多份 JSON，匯入後加入實驗目前的題目集；若任一檔案格式錯誤，整批都不加入。"
-                        "題目 JSON 欄位為 `number`、`question`、`expected_answer`，以及分開記錄的 `question_sources` / `answer_sources`；"
-                        "每筆來源由 `document_name` 和 `pages` 配對組成，支援跨頁與跨文件。範例見 `docs/06_題目集範例.json`。"
+                        "可一次選多份 JSON 或 CSV，匯入後加入實驗目前的題目集；若任一檔案格式錯誤，整批都不加入。"
+                        "題目欄位為 `number`、`question`、`expected_answer`，以及分開記錄的 `question_sources` / `answer_sources`，支援跨頁與跨文件。"
+                        "CSV 每列一題，來源寫成 `檔名:頁碼; 檔名:頁碼`（頁碼可寫 `12,13` 或 `12-14`），存檔請選「CSV UTF-8」。"
+                        "格式說明見 `docs/05_題目集格式與出題指引.md`，CSV 範本見 `docs/05_題目集範本.csv`。"
                     )
                     with gr.Row(equal_height=True, elem_classes=["file-action-row"]):
                         with gr.Group(elem_classes=["file-action-group"]):
                             experiment_question_file = gr.File(
-                                label="選擇要加入實驗的 JSON 題目集",
-                                file_types=[".json"],
+                                label="選擇要加入實驗的題目集（JSON 或 CSV）",
+                                file_types=[".json", ".csv"],
                                 type="filepath",
                                 file_count="multiple",
                                 height=50,
@@ -6291,7 +6298,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         autoqa_export_button.click(
             export_automatic_question_set,
             inputs=[automatic_project, autoqa_question_set_state, autoqa_questions_table],
-            outputs=[autoqa_result, autoqa_json_export],
+            outputs=[autoqa_result, autoqa_json_export, autoqa_csv_export],
         )
         # The result box collapses while empty, hiding Gradio's loading overlay; show a pending
         # message and lock the button so the judges' wait is visible.

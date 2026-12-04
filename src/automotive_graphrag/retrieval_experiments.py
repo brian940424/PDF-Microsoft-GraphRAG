@@ -503,9 +503,9 @@ class RetrievalExperimentService:
     def import_question_sets_with_errors(
         self, project_id: str, filepaths: Sequence[str | Path]
     ) -> tuple[list[object], list[str]]:
-        """Import JSON files and add them to the experiment's question sets; nothing is deleted."""
+        """Import JSON or CSV files and add them to the experiment's question sets; nothing is deleted."""
         if not filepaths:
-            raise ProjectError("請至少選擇一份 JSON 題目集")
+            raise ProjectError("請至少選擇一份 JSON 或 CSV 題目集")
         current = self.load(project_id)
         old_ids = self._normalize_question_set_ids(
             current.get("question_set_ids") or current.get("question_set_id")
@@ -737,7 +737,7 @@ class RetrievalExperimentService:
         project = self.projects.get(project_id)
         question_set_ids = self._normalize_question_set_ids(question_set_id)
         if not question_set_ids:
-            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 題目集")
+            raise ProjectError("此專案尚未匯入題目集，請先匯入 JSON 或 CSV 題目集")
         question_sets = [self.question_sets.get(project_id, item) for item in question_set_ids]
         if project.status != "INDEXED":
             raise ProjectError("專案尚未完成 GraphRAG 建圖")
