@@ -29,6 +29,7 @@ class DocumentProgressTests(unittest.TestCase):
         self.preprocess_documents = functions["preprocess_documents"]
         self.document_view = functions["document_view"]
         self.remove_documents = functions["remove_documents"]
+        self.toggle_pdf_upload = functions["toggle_pdf_upload"]
         self.event_scripts = [fn.js for fn in app.fns.values() if fn.js]
         self.source = source
 
@@ -77,6 +78,15 @@ class DocumentProgressTests(unittest.TestCase):
         self.assertFalse(table["visible"])
         self.assertTrue(notice["visible"])
         self.assertFalse(confirmation)
+
+    def test_select_all_option_picks_every_pdf(self) -> None:
+        _, _, targets, _ = self.document_view("L33-SM3E")
+        self.assertEqual(targets.choices[0], ("✓ 全選所有 PDF", "__select_all_pdf__"))
+
+        selected, upload_panel = self.toggle_pdf_upload("L33-SM3E", ["A.pdf", "__select_all_pdf__"])
+
+        self.assertEqual(sorted(selected), ["A.pdf", "B.pdf"])
+        self.assertFalse(upload_panel.get("visible", False) if isinstance(upload_panel, dict) else False)
 
     def test_cancelled_confirmation_keeps_documents(self) -> None:
         outputs = self.remove_documents("L33-SM3E", ["A.pdf"], False)

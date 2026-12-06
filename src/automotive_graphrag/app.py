@@ -89,6 +89,10 @@ IMPORT_PROJECT_LABEL = "↑ 匯入專案..."
 SPECIAL_PROJECT_OPTIONS = {NEW_PROJECT_OPTION, IMPORT_PROJECT_OPTION}
 UPLOAD_PDF_OPTION = "__upload_pdf__"
 UPLOAD_PDF_LABEL = "+ 上傳 PDF..."
+SELECT_ALL_PDF_OPTION = "__select_all_pdf__"
+SELECT_ALL_PDF_LABEL = "✓ 全選所有 PDF"
+# Choices of the PDF dropdown that are actions, not PDFs: picking one never stays selected.
+PDF_ACTION_OPTIONS = (UPLOAD_PDF_OPTION, SELECT_ALL_PDF_OPTION)
 AUTOQA_IMPORT_OPTION = "__import_question_set__"
 AUTOQA_IMPORT_LABEL = "+ 匯入題目集..."
 AUTOQA_GENERATE_OPTION = "__generate_questions__"
@@ -120,6 +124,33 @@ def finished_stamp() -> str:
 def project_table_rows(store: ProjectStore) -> list[list[str | int]]:
     """Project table rows with the update time shown in Taiwan time."""
     return [[*row[:-1], display_time(row[-1])] for row in store.table_rows()]
+
+
+def apply_margins_to_all_rows(rows: object | None, margins: list[object]) -> list[list[object]]:
+    """Set the same ignore percentages on every row of the processing options table.
+
+    ``margins`` follows PROCESSING_MARGIN_OPTIONS (header, footer, left, right); a blank value
+    keeps that column as it is in each row. Raises ProjectError if a resulting row is invalid.
+    """
+    updated: list[list[object]] = []
+    for row in rows if rows is not None else []:
+        row = list(row)
+        if len(row) >= len(PROCESSING_COLUMNS) and row[0] not in (None, ""):
+            for offset, value in enumerate(margins):
+                if isinstance(value, str):
+                    value = value.strip()
+                if value in (None, ""):
+                    continue
+                try:
+                    row[2 + offset] = float(value)
+                except (TypeError, ValueError) as exc:
+                    raise ProjectError(f"忽略比例必須是數字：{value}") from exc
+            try:
+                IgnoredMargins.from_options(dict(zip(PROCESSING_MARGIN_OPTIONS, row[2:2 + len(margins)])))
+            except ProjectError as exc:
+                raise ProjectError(f"{row[0]}：{exc}") from exc
+        updated.append(row)
+    return updated
 
 
 PROJECT_COLUMNS = ["Project ID", "顯示名稱", "文件數", "索引狀態", "啟用", "更新時間"]
@@ -3670,7 +3701,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def document_view(project_id: str | None):
         items = documents.list_documents_if_available(project_id)
-        choices = [*(item.filename for item in items), (UPLOAD_PDF_LABEL, UPLOAD_PDF_OPTION)]
+        choices = [
+            *([(SELECT_ALL_PDF_LABEL, SELECT_ALL_PDF_OPTION)] if items else []),
+            *(item.filename for item in items),
+            (UPLOAD_PDF_LABEL, UPLOAD_PDF_OPTION),
+        ]
         # Preselect PDFs that still need preprocessing or are not in the current graph.
         pending = [item.filename for item in items if not item.preprocessed or not item.indexed]
         return (
@@ -3698,18 +3733,20 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             return f"❌ {exc}", *document_view(project_id), gr.skip(), gr.skip()
         return f"✅ 已匯入 {len(files or [])} 份 PDF", *document_view(project_id), gr.Group(visible=False), None
 
-    def toggle_pdf_upload(targets: list[str] | None):
-        """Picking the upload option opens the upload panel instead of staying selected."""
+    def toggle_pdf_upload(project_id: str | None, targets: list[str] | None):
+        """Action options run instead of staying selected: upload opens the upload panel, select all picks every PDF."""
         targets = targets or []
+        if SELECT_ALL_PDF_OPTION in targets:
+            return [item.filename for item in documents.list_documents_if_available(project_id)], gr.skip()
         if UPLOAD_PDF_OPTION not in targets:
             return gr.skip(), gr.skip()
-        return [target for target in targets if target != UPLOAD_PDF_OPTION], gr.Group(visible=True)
+        return [target for target in targets if target not in PDF_ACTION_OPTIONS], gr.Group(visible=True)
 
     def documents_tab_visibility(project_id: str | None, targets: list[str] | None):
         # Gradio drops hide updates sent while this tab is inactive (e.g. when opening a project
         # from tab 0), so re-apply visibility whenever the tab is selected.
         has_documents = bool(documents.list_documents_if_available(project_id))
-        has_targets = any(target != UPLOAD_PDF_OPTION for target in targets or [])
+        has_targets = any(target not in PDF_ACTION_OPTIONS for target in targets or [])
         return (
             gr.update(visible=has_documents),
             gr.update(visible=not has_documents),
@@ -3718,11 +3755,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def processing_section_update(project_id: str | None, targets: list[str] | None):
         """Show the section, opened, for selected PDFs; only indexing collapses it."""
-        targets = [target for target in targets or [] if target != UPLOAD_PDF_OPTION]
+        targets = [target for target in targets or [] if target not in PDF_ACTION_OPTIONS]
         return gr.Accordion(visible=bool(targets), open=True)
 
     def processing_options_view(project_id: str | None, targets: list[str] | None, edited_rows):
-        targets = [target for target in targets or [] if target != UPLOAD_PDF_OPTION]
+        targets = [target for target in targets or [] if target not in PDF_ACTION_OPTIONS]
         return processing_option_rows(project_id, targets, edited_rows), processing_section_update(project_id, targets)
 
     def preprocess_options(project_id: str, option_rows) -> dict[str, dict[str, object]]:
@@ -4704,7 +4741,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 info=(
                     "預設選取尚未前處理或尚未建圖的 PDF。**「開始前處理」**只處理所選 PDF（未選則全部），其他 PDF 保留原結果；"
                     "**「建立 Graph」**會先前處理所選但尚未前處理的 PDF，再以所有已前處理的 PDF 重建整個專案圖譜。"
-                    "選「**+ 上傳 PDF...」**可匯入新的 PDF。"
+                    "選「**✓ 全選所有 PDF**」一次選取全部；選「**+ 上傳 PDF...」**可匯入新的 PDF。"
                 ),
             )
             with gr.Group(visible=False) as upload_pdf_group:
@@ -4771,6 +4808,15 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         "左右忽略比例可去除頁緣的章節索引籤；設定在執行前處理後才會儲存"
                     ),
                 )
+                
+                with gr.Row(equal_height=True):
+                    batch_margin_inputs = [
+                        # Textbox, not Number: Gradio's front end turns an empty Number into 0,
+                        # so a blank field could not mean "keep this column".
+                        gr.Textbox(label=f"批次{label}", placeholder="留空＝不變", min_width=120)
+                        for label in PROCESSING_COLUMNS[2:2 + len(PROCESSING_MARGIN_OPTIONS)]
+                    ]
+                batch_margin_button = gr.Button("套用到表中所有 PDF")
                 # The PDF under review: the row last clicked in the options table (first row by default).
                 review_document = gr.State(None)
                 # 前處理進度顯示在逐頁檢查的位置；前處理期間逐頁檢查隱藏
@@ -4791,7 +4837,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                                 label="解析結果（可直接修改，此為送去建圖的文字）", lines=12, interactive=True,
                                 elem_id="review-text",
                             )
-                            review_page = gr.Number(label="頁碼（從 1 起算，按 Enter 跳頁）", precision=0, minimum=1)
+                            # No minimum: Gradio's front end sends an empty Number as 0, which a minimum of 1 rejects
+                            # before any handler runs. The handlers check the page against the PDF's pages.
+                            review_page = gr.Number(label="頁碼（從 1 起算，按 Enter 跳頁）", precision=0)
                     with gr.Row():
                         review_previous = gr.Button("◀ 上一頁")
                         review_vision_button = gr.Button("重跑 Vision（本頁）")
@@ -5930,6 +5978,25 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[review_document, *review_outputs, review_filter],
         )
         processing_options_table.change(**review_sync_event)
+
+        def apply_batch_margins(rows, *margins):
+            if all(value is None or not str(value).strip() for value in margins):
+                gr.Warning("請至少填一個忽略比例")
+                return gr.skip()
+            try:
+                updated = apply_margins_to_all_rows(rows, list(margins))
+            except ProjectError as exc:
+                gr.Warning(str(exc))
+                return gr.skip()
+            gr.Info(f"已將忽略比例套用到 {len(updated)} 份 PDF；執行前處理後才會儲存")
+            return updated
+
+        # Updating the table fires processing_options_table.change, which redraws the review's red margins.
+        batch_margin_button.click(
+            apply_batch_margins,
+            inputs=[processing_options_table, *batch_margin_inputs],
+            outputs=processing_options_table,
+        )
         review_previous.click(review_previous_page, inputs=review_inputs, outputs=[review_page, *review_page_outputs])
         review_save_next_button.click(
             review_save_next,
@@ -5968,7 +6035,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         )
         target_documents.input(
             toggle_pdf_upload,
-            inputs=target_documents,
+            inputs=[document_project, target_documents],
             outputs=[target_documents, upload_pdf_group],
         )
         upload_button.click(
