@@ -305,6 +305,12 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=project_selector,
             outputs=project_selector,
         ).then(project_view, inputs=project_selector, outputs=project_outputs)
+        # 元件的初始選項在程序啟動時就固定；每次載入頁面重新讀取，啟動後才建好的專案也能出現
+        demo.load(
+            refreshed_project_dropdown,
+            inputs=project_selector,
+            outputs=project_selector,
+        ).then(project_view, inputs=project_selector, outputs=project_outputs)
         project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
         ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
         regenerate_button.click(
