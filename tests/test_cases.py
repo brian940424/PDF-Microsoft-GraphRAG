@@ -209,6 +209,28 @@ class CaseServiceTests(unittest.TestCase):
         self.assertTrue(ask_button.get("interactive"))
         self.assertTrue(regenerate_button.get("interactive"))
 
+    def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
+        root = self.root / "late-index-portal"
+        store = ProjectStore(root)
+        store.create(
+            project_id="L33-SM3E",
+            display_name="L33 / SM3E",
+            vehicle_name="L33",
+            manual_version="SM3E",
+        )
+        app = create_portal_app(root)
+        store.update_status("L33-SM3E", "INDEXED")
+
+        load_events = [
+            function for function in app.fns.values()
+            if any(event == "load" for _target, event in function.targets)
+        ]
+        self.assertEqual(len(load_events), 1)
+        dropdown = load_events[0].fn(None)
+
+        self.assertEqual(dropdown.choices, [("L33 / SM3E｜L33｜SM3E", "L33-SM3E")])
+        self.assertEqual(dropdown.value, "L33-SM3E")
+
 
 if __name__ == "__main__":
     unittest.main()
