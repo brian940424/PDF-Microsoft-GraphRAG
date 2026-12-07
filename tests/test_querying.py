@@ -648,6 +648,30 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(result.context["sources"][0]["id"], "7")
         self.assertEqual(service.history("L33-SM3E")[0], result)
 
+    def test_answer_chunks_are_streamed_for_a_direct_search_only(self) -> None:
+        service = QueryService(self.store, connection_settings=self.connections, evidence_service=FakeEvidenceService())
+        received: list[tuple[str, str]] = []
+
+        def run_query(payload: dict[str, object], _preloaded=None, on_answer_chunk=None):
+            if on_answer_chunk is not None:
+                for chunk in ("先檢查", "保險絲"):
+                    on_answer_chunk(chunk)
+            return {"answer": "先檢查保險絲", "context": {"sources": [{"id": "7", "text": "來源"}]}, "llm_calls": []}
+
+        with patch.dict("os.environ", {"GRAPHRAG_ENABLE_INDEX_CACHE": "false"}), patch(
+            "automotive_graphrag.graph_query_worker.execute_graph_query", side_effect=run_query,
+        ):
+            for method in ("basic", "local"):
+                result = service.ask(
+                    "L33-SM3E", f"串流 {method}", method=method, bypass_cache=True,
+                    on_answer_chunk=lambda chunk, method=method: received.append((method, chunk)),
+                )
+                self.assertEqual(result.answer, "先檢查保險絲")
+
+        self.assertEqual(
+            received, [("basic", "先檢查"), ("basic", "保險絲"), ("local", "先檢查"), ("local", "保險絲")],
+        )
+
     def test_all_retrieval_methods_save_returned_evidence(self) -> None:
         service = QueryService(
             self.store,

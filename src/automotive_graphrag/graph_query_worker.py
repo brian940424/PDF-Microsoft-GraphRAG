@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import threading
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -50,10 +51,67 @@ def reset_retrieval_query_for_basic() -> None:
         BasicSearchContext.build_context = current.__wrapped__  # type: ignore[method-assign]
 
 
+def preload_query_modules() -> None:
+    """Import GraphRAG's query stack (about 5 s, mostly litellm) so the first query does not wait for it."""
+    from graphrag.cli import query as _cli_query  # noqa: F401
+    from graphrag.query.structured_search.basic_search import basic_context as _basic_context  # noqa: F401
+    from graphrag.query.structured_search.basic_search import search as _basic_search  # noqa: F401
+
+
+def start_query_preload() -> threading.Thread:
+    """Run `preload_query_modules` in the background; a query started meanwhile waits on the import lock."""
+
+    def preload() -> None:
+        try:
+            preload_query_modules()
+        except Exception:  # the first query imports them again and reports a real error
+            pass
+
+    thread = threading.Thread(target=preload, name="graphrag-query-preload", daemon=True)
+    thread.start()
+    return thread
+
+
+# Searches whose streamed answer is the final answer text; Global rewrites its answer afterwards.
+STREAMED_METHODS = frozenset({"basic", "local"})
+
+
+def stream_answer_chunks(method: str, on_chunk: Callable[[str], None]) -> Callable[[], None]:
+    """Pass each answer chunk of a Basic or Local search to `on_chunk`; return the undo.
+
+    GraphRAG's non-streaming query API collects `<method>_search_streaming` itself, so
+    wrapping that module function sees every chunk while the answer is still generated.
+    """
+    from graphrag.api import query as api_query
+
+    name = f"{method}_search_streaming"
+    original = getattr(api_query, name)
+
+    def streaming(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        async def relay() -> AsyncIterator[str]:
+            async for chunk in original(*args, **kwargs):
+                if chunk:
+                    try:
+                        on_chunk(chunk)
+                    except Exception:  # a display callback must never break the answer
+                        pass
+                yield chunk
+
+        return relay()
+
+    setattr(api_query, name, streaming)
+    return lambda: setattr(api_query, name, original)
+
+
 def execute_graph_query(
     payload: dict[str, Any], preloaded_dataframes: dict[str, object] | None = None,
+    on_answer_chunk: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute one CLI query and return JSON-safe answer and context data."""
+    """Execute one CLI query and return JSON-safe answer and context data.
+
+    `on_answer_chunk`, when given, receives the answer text of a Basic or Local search
+    piece by piece while it is generated.
+    """
     # Search adapters patch GraphRAG module-level loaders and callbacks. Keep those
     # temporary hooks scoped to one request while allowing the loaded tables to persist.
     with _IN_PROCESS_QUERY_LOCK, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -63,7 +121,15 @@ def execute_graph_query(
             original_cwd = Path(__file__).resolve().parents[2]
             os.chdir(original_cwd)
         try:
-            return _execute_graph_query(payload, preloaded_dataframes)
+            undo_stream = (
+                stream_answer_chunks(str(payload.get("method", "")), on_answer_chunk)
+                if on_answer_chunk is not None and payload.get("method") in STREAMED_METHODS else None
+            )
+            try:
+                return _execute_graph_query(payload, preloaded_dataframes)
+            finally:
+                if undo_stream is not None:
+                    undo_stream()
         finally:
             try:
                 os.chdir(original_cwd)
@@ -282,5 +348,52 @@ def main() -> int:
     return 0
 
 
+SERVE_FLAG = "--serve"
+
+
+def _cached_index(payload: dict[str, Any]) -> tuple[dict[str, object] | None, bool, float | None]:
+    """The project's index tables from this worker's in-memory cache, as the in-process path uses."""
+    if os.environ.get("GRAPHRAG_ENABLE_INDEX_CACHE", "true").strip().lower() in {"0", "false", "no", "off"}:
+        return None, False, None
+    try:
+        from .graph_index_cache import GraphIndexManager
+
+        project_path = Path(str(payload["root_dir"])).parent
+        return GraphIndexManager.instance().get(project_path.name, project_path)
+    except Exception:  # an unreadable cache falls back to GraphRAG's own loader
+        return None, False, None
+
+
+def serve() -> int:
+    """Answer one JSON request per stdin line with one JSON line, until stdin closes.
+
+    A request is {"payload": {...}, "environment": {...}}: the environment replaces this
+    process's variables first, because the API key and base URL can change between
+    projects while the worker lives on. Only the protocol writes to the real stdout;
+    anything else printed goes to stderr.
+    """
+    protocol = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            request = json.loads(line)
+            environment = request.get("environment")
+            if isinstance(environment, dict):
+                os.environ.clear()
+                os.environ.update({str(key): str(value) for key, value in environment.items()})
+            payload = request["payload"]
+            dataframes, index_hit, index_load = _cached_index(payload)
+            result = execute_graph_query(payload, dataframes)
+            result["index_cache_hit"] = index_hit
+            result["index_load_sec"] = index_load
+        except Exception as exc:
+            result = {"error": str(exc)}
+        protocol.write(json.dumps(result, ensure_ascii=False) + "\n")
+        protocol.flush()
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(serve() if SERVE_FLAG in sys.argv[1:] else main())

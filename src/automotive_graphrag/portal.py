@@ -7,6 +7,7 @@ import math
 import os
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
 from .evaluation.source_scoring import citation_blocks, cited_sources, strip_citations
-from .evidence import added_by_line, evidence_page_label
+from .evidence import added_by_line, evidence_page_label, split_heading_path
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
@@ -141,6 +142,14 @@ def citation_summary(answer: str, evidence: list[object]) -> str:
     return "  \n".join(lines)
 
 
+def streaming_answer_text(partial: str) -> str:
+    """A partly generated answer without citation markers, dropping a marker still being written."""
+    opening = partial.rfind("[")
+    if opening > partial.rfind("]"):
+        partial = partial[:opening]
+    return strip_citations(partial)
+
+
 def project_header_text(project: Project) -> str:
     return (
         f"專案：`{project.display_name}` | 車型：`{project.vehicle_name}`｜手冊版本：`{project.manual_version}`"
@@ -169,7 +178,10 @@ class UserPortalService:
             raise ProjectError("此專案目前未啟用或索引不可用，請聯絡管理者")
         return project
 
-    def ask(self, project_id: str, question: str, bypass_cache: bool = False) -> QueryResult:
+    def ask(
+        self, project_id: str, question: str, bypass_cache: bool = False,
+        on_answer_chunk: Callable[[str], None] | None = None,
+    ) -> QueryResult:
         self.selected_project(project_id)
         defaults = self.projects.get_portal_defaults(project_id)
         chat_model = defaults["chat_model"] or None
@@ -186,6 +198,8 @@ class UserPortalService:
         }
         if bypass_cache:
             options["bypass_cache"] = True
+        if on_answer_chunk is not None:
+            options["on_answer_chunk"] = on_answer_chunk
         return self.queries.ask(project_id, question, defaults["method"], **options)
 
 
@@ -246,17 +260,23 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                     if item.get("page") is not None
                     else "GraphRAG 社群報告（無單一 PDF 頁碼）"
                 )
-                identifiers = []
+                path, body = split_heading_path(
+                    str(item.get("text") or ""), str(item.get("section_path") or ""), str(item.get("section_id") or ""),
+                )
+                # Section, heading path and ids sit together in one quoted note above the passage.
+                notes = [f"章節：{item['section_name']} (`{item['section_id']}`)"]
+                if path:
+                    notes.append(f"title：{path}")
+                if item.get("added_by"):
+                    notes.append(added_by_line(item.get("added_by")).rstrip())
                 if item.get("chunk_id"):
-                    identifiers.append(f"Chunk：`{item['chunk_id']}`")
+                    notes.append(f"Chunk：`{item['chunk_id']}`")
                 if item.get("text_unit_id"):
-                    identifiers.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
-                identifier_text = ("  \n".join(identifiers) + "\n\n") if identifiers else "\n\n"
+                    notes.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
                 return (
                     f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
-                    f"章節：{item['section_name']} (`{item['section_id']}`)  \n"
-                    + added_by_line(item.get("added_by"))
-                    + f"{identifier_text}{item['text']}"
+                    + "  \n".join(f"> {note}" for note in notes)
+                    + f"\n\n{body}"
                 )
         return ""
 
@@ -285,25 +305,39 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             yield ("❌ 請先選擇車型／專案", *empty)
             return
         # 查詢本身沒有階段回報，比照後台問答測試：背景執行緒查詢，依經過時間推估進度（上限 95%）
+        # 回答生成時逐段顯示（Basic／Local），完成後再補上來源與 Evidence。
         outcome: dict[str, object] = {}
+        chunks: list[str] = []
 
         def run_query() -> None:
             try:
-                outcome["result"] = portal.ask(project_id, question, bypass_cache)
+                outcome["result"] = portal.ask(project_id, question, bypass_cache, on_answer_chunk=chunks.append)
             except Exception as exc:  # noqa: BLE001 - 交回主執行緒處理
                 outcome["error"] = exc
 
         worker = threading.Thread(target=run_query, daemon=True)
         started = time.monotonic()
         worker.start()
+        shown = 0
         while worker.is_alive():
             elapsed = time.monotonic() - started
-            progress(
-                min(0.95, 1 - math.exp(-elapsed / 30)),
-                desc=f"⏳ 查詢維修手冊並生成回答中…已經過 {elapsed:.0f} 秒",
-            )
-            worker.join(timeout=0.5)
-        progress(1.0, desc="完成")
+            if len(chunks) > shown:
+                shown = len(chunks)
+                yield (
+                    f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒，完成後將顯示來源與 Evidence",
+                    streaming_answer_text("".join(chunks[:shown])),
+                    *empty[1:],
+                )
+            elif not shown:
+                progress(
+                    min(0.95, 1 - math.exp(-elapsed / 30)),
+                    desc=f"⏳ 查詢維修手冊並生成回答中…已經過 {elapsed:.0f} 秒",
+                )
+            worker.join(timeout=0.25)
+        if not shown:
+            # A progress update puts Gradio back in its pending state, whose opaque
+            # overlay would cover the streamed answer until the final result arrives.
+            progress(1.0, desc="完成")
         error = outcome.get("error")
         if isinstance(error, ProjectError):
             yield (f"❌ {error}", *empty)
@@ -537,7 +571,12 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
 
 
 def main() -> None:
-    create_portal_app().queue(default_concurrency_limit=1).launch(css=PORTAL_CSS)
+    from .graph_query_worker import start_query_preload
+
+    app = create_portal_app()
+    # Built after the UI, so the background imports do not race the UI's own imports.
+    start_query_preload()
+    app.queue(default_concurrency_limit=1).launch(css=PORTAL_CSS)
 
 
 if __name__ == "__main__":

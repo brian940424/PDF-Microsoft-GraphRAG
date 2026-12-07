@@ -1138,16 +1138,19 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         hidden = gr.Group(visible=False)
         if not project_id:
-            return "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden
-        # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）
+            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            return
+        # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）；
+        # Basic／Local 生成回答時逐段顯示，最後再換成完整結果與 Evidence。
         outcome: dict[str, object] = {}
+        chunks: list[str] = []
 
         def run_query() -> None:
             try:
                 outcome["result"] = querying.ask(
                     project_id, question, method, chat_model=chat_model, response_type=response_type,
                     source="manual", reasoning_effort=reasoning_effort,
-                    bypass_cache=bypass_cache,
+                    bypass_cache=bypass_cache, on_answer_chunk=chunks.append,
                 )
             except Exception as exc:  # noqa: BLE001 - 交回主執行緒處理
                 outcome["error"] = exc
@@ -1155,20 +1158,32 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         worker = threading.Thread(target=run_query, daemon=True)
         started = time.monotonic()
         worker.start()
+        shown = 0
         while worker.is_alive():
             elapsed = time.monotonic() - started
-            if method == "agentic":
-                stage = "Agentic Search 規劃與檢索中"
-            else:
-                stage = "模型選擇查詢方法中" if method == "auto" and elapsed < 5 else "GraphRAG 檢索與生成回答中"
-            progress(min(0.95, 1 - math.exp(-elapsed / 30)), desc=f"⏳ {stage}…已經過 {elapsed:.0f} 秒")
-            worker.join(timeout=0.5)
-        progress(1.0, desc="完成")
+            if len(chunks) > shown:
+                shown = len(chunks)
+                yield (
+                    "".join(chunks[:shown]), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
+                    *(gr.skip() for _ in range(6)),
+                )
+            elif not shown:
+                if method == "agentic":
+                    stage = "Agentic Search 規劃與檢索中"
+                else:
+                    stage = "模型選擇查詢方法中" if method == "auto" and elapsed < 5 else "GraphRAG 檢索與生成回答中"
+                progress(min(0.95, 1 - math.exp(-elapsed / 30)), desc=f"⏳ {stage}…已經過 {elapsed:.0f} 秒")
+            worker.join(timeout=0.25)
+        if not shown:
+            # A progress update puts Gradio back in its pending state, whose opaque
+            # overlay would cover the streamed answer until the final result arrives.
+            progress(1.0, desc="完成")
         if isinstance(outcome.get("error"), ProjectError):
-            return "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            return
         if "error" in outcome:
             raise outcome["error"]
-        return query_result_outputs(outcome["result"])
+        yield query_result_outputs(outcome["result"])
 
     def grade_manual_answer(
         project_id: str | None,
@@ -6818,7 +6833,12 @@ def document_row(document: DocumentInfo) -> list[str | int | None]:
 
 
 def main() -> None:
-    create_app().queue(default_concurrency_limit=1).launch(js=INDEXING_LOG_AUTOSCROLL_JS, css=APP_CSS)
+    from .graph_query_worker import start_query_preload
+
+    app = create_app()
+    # Built after the UI, so the background imports do not race the UI's own imports.
+    start_query_preload()
+    app.queue(default_concurrency_limit=1).launch(js=INDEXING_LOG_AUTOSCROLL_JS, css=APP_CSS)
 
 
 if __name__ == "__main__":

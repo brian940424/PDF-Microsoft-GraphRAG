@@ -12,7 +12,7 @@ from automotive_graphrag.evaluation.source_scoring import strip_citations
 from automotive_graphrag.evidence import Evidence
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
-from automotive_graphrag.portal import UserPortalService, citation_summary, create_portal_app
+from automotive_graphrag.portal import UserPortalService, citation_summary, create_portal_app, streaming_answer_text
 
 
 class StoredQueries:
@@ -133,6 +133,20 @@ class CaseServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, "未啟用"):
             portal.ask("L33-SM3E", "不可執行")
         self.assertEqual(len(queries.calls), 2)
+
+    def test_portal_forwards_the_answer_chunk_callback(self) -> None:
+        self.store.update_status("L33-SM3E", "INDEXED")
+        queries = StoredQueries([self.query])
+        portal = UserPortalService(self.store, queries)  # type: ignore[arg-type]
+
+        portal.ask("L33-SM3E", "串流問題", on_answer_chunk=print)
+
+        self.assertIs(queries.options[-1]["on_answer_chunk"], print)
+
+    def test_streaming_answer_hides_citations_and_a_citation_still_being_written(self) -> None:
+        self.assertEqual(streaming_answer_text("鎖緊至 25 N·m [Data: Sources (12)]。"), "鎖緊至 25 N·m。")
+        self.assertEqual(streaming_answer_text("鎖緊至 25 N·m [Data: Sour"), "鎖緊至 25 N·m")
+        self.assertEqual(streaming_answer_text("先拆下蓋板"), "先拆下蓋板")
 
     def test_user_and_admin_apps_expose_separate_controls(self) -> None:
         portal_app = create_portal_app(self.root / "portal-projects")
