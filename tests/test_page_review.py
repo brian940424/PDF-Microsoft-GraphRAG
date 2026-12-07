@@ -7,7 +7,7 @@ import gradio as gr
 import pymupdf
 
 from automotive_graphrag.app import create_app
-from automotive_graphrag.documents import DocumentService
+from automotive_graphrag.documents import DocumentService, matched_text_rects
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.vision import SCOPE_ALL, PageTranscription, VisionSettings
 
@@ -385,3 +385,19 @@ class PageReviewUiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvidenceHighlightTests(unittest.TestCase):
+    def test_marks_only_the_lines_aligned_with_the_evidence(self) -> None:
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((72, 72), "WARNING: keep away from heat")
+        page.insert_text((72, 100), "Check the brake fluid level")
+        page.insert_text((72, 128), "WARNING: wear eye protection now")
+
+        rects = matched_text_rects(page, "Section > Brake\nWARNING: wear eye protection now")
+
+        self.assertEqual(len(rects), 1)
+        self.assertGreater(rects[0].y0, 110)
+        self.assertEqual(matched_text_rects(page, ""), [])
+        self.assertEqual(matched_text_rects(page, "WARNING: fire"), [])

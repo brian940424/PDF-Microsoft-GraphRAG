@@ -184,7 +184,9 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         images = []
         for page in pages[:MAX_EVIDENCE_PAGE_IMAGES]:
             try:
-                image = Image.open(io.BytesIO(documents.render_page_image(project_id, filename, page)))
+                image = Image.open(io.BytesIO(
+                    documents.render_page_image(project_id, filename, page, str(item.get("text") or ""))
+                ))
             except ProjectError:
                 continue
             images.append((image, f"{filename} 第 {page} 頁"))

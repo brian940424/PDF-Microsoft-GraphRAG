@@ -145,6 +145,11 @@ class MarginPreview:
 # Fill for the ignored margins in the preview, as RGB fractions, and its opacity.
 MARGIN_PREVIEW_FILL = (0.86, 0.15, 0.15)
 MARGIN_PREVIEW_OPACITY = 0.35
+# 前台證據頁面上，標出證據文字的螢光筆顏色
+EVIDENCE_HIGHLIGHT_FILL = (1.0, 0.85, 0.0)
+EVIDENCE_HIGHLIGHT_OPACITY = 0.4
+# 至少連續這麼多個字對上才標記，避免「WARNING:」這類單字在頁面其他處被誤標
+EVIDENCE_HIGHLIGHT_MIN_WORDS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -968,11 +973,22 @@ class DocumentService:
         finally:
             document.close()
 
-    def render_page_image(self, project_id: str, filename: str, page_number: int) -> bytes:
-        """The whole 1-based page as PNG, for comparing with its extracted text."""
+    def render_page_image(
+        self, project_id: str, filename: str, page_number: int, highlight_text: str = "",
+    ) -> bytes:
+        """The whole 1-based page as PNG, for comparing with its extracted text.
+
+        With `highlight_text`, the runs of words on the page that match it are marked like a
+        highlighter pen (drawn on the in-memory copy only; the source PDF is never saved).
+        """
         document = pymupdf.open(self._source_path(project_id, filename))
         try:
             page = self._load_page(document, page_number)
+            for rect in matched_text_rects(page, highlight_text):
+                page.draw_rect(
+                    rect * page.derotation_matrix, color=None, fill=EVIDENCE_HIGHLIGHT_FILL,
+                    fill_opacity=EVIDENCE_HIGHLIGHT_OPACITY, overlay=True,
+                )
             return page.get_pixmap(matrix=pymupdf.Matrix(PAGE_RENDER_SCALE, PAGE_RENDER_SCALE), alpha=False).tobytes("png")
         finally:
             document.close()
@@ -1281,6 +1297,35 @@ class DocumentService:
         finally:
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)
+
+
+def _normalized_word(word: str) -> str:
+    return word.strip(".,;:!?()[]{}\"'“”‘’•·…").casefold()
+
+
+def matched_text_rects(page: Any, text: str, min_words: int = EVIDENCE_HIGHLIGHT_MIN_WORDS) -> list[Any]:
+    """Rectangles, one per text line, covering the words of `page` that line up with `text`.
+
+    The page's words and `text`'s words are aligned in reading order, so a phrase repeated
+    on the page is marked only where the passage has it; runs shorter than `min_words`
+    are skipped as chance matches.
+    """
+    if not text.strip():
+        return []
+    page_words = [word for word in page.get_text("words") if _normalized_word(word[4])]
+    text_words = [word for word in (_normalized_word(item) for item in text.split()) if word]
+    matcher = difflib.SequenceMatcher(
+        None, [_normalized_word(word[4]) for word in page_words], text_words, autojunk=False,
+    )
+    lines: dict[tuple[int, int], Any] = {}
+    for block in matcher.get_matching_blocks():
+        if block.size < min_words:
+            continue
+        for word in page_words[block.a:block.a + block.size]:
+            key = (word[5], word[6])
+            rect = pymupdf.Rect(word[:4])
+            lines[key] = lines[key] | rect if key in lines else rect
+    return list(lines.values())
 
 
 class _PageProgress:
