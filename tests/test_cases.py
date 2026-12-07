@@ -8,10 +8,11 @@ from pathlib import Path
 
 from automotive_graphrag.app import create_app
 from automotive_graphrag.cases import CaseService
+from automotive_graphrag.evaluation.source_scoring import strip_citations
 from automotive_graphrag.evidence import Evidence
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
-from automotive_graphrag.portal import UserPortalService, create_portal_app
+from automotive_graphrag.portal import UserPortalService, citation_summary, create_portal_app
 
 
 class StoredQueries:
@@ -208,6 +209,24 @@ class CaseServiceTests(unittest.TestCase):
         self.assertEqual(project_dropdown.get("value"), "L33-SM3E")
         self.assertTrue(ask_button.get("interactive"))
         self.assertTrue(regenerate_button.get("interactive"))
+
+    def test_portal_pulls_citation_markers_out_of_the_answer(self) -> None:
+        answer = "優先度第 1 為 U1000。[Data: Sources (773); Relationships (7198)]"
+        evidence = [
+            Evidence(
+                evidence_id="E1", rank=1, context_id="773", text_unit_id="tu-773", chunk_id="c-773",
+                section_id="BRC", section_name="BRC", document_id="MA.pdf", page=412, block_id="b1",
+                text="U1000 CAN COMM CIRCUIT",
+            ),
+        ]
+
+        self.assertEqual(strip_citations(answer), "優先度第 1 為 U1000。")
+        self.assertEqual(
+            citation_summary(answer, evidence),
+            "**引用頁碼：** MA.pdf 第 412 頁  \n"
+            "**引用標記：** `[Data: Sources (773); Relationships (7198)]`",
+        )
+        self.assertEqual(citation_summary("沒有引用的回答", evidence), "")
 
     def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
         root = self.root / "late-index-portal"

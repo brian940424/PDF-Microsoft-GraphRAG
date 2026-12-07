@@ -11,6 +11,7 @@ import gradio as gr
 from .cases import CaseService
 from .connections import ConnectionSettings
 from .downloads import stage_downloads
+from .evaluation.source_scoring import citation_blocks, cited_sources, strip_citations
 from .evidence import added_by_line, evidence_page_label
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
@@ -20,27 +21,89 @@ from .ui_styles import BASE_CSS
 EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
 
 PORTAL_CSS = BASE_CSS + """
-/* 專案資訊與上下元件保持距離 */
+/* 維修問答區開頭的專案說明，與下方問答欄保持距離 */
 #portal-project-header {
-    background: var(--block-background-fill);
-    padding: var(--spacing-lg) var(--block-padding);
+    padding-bottom: var(--spacing-md);
 }
-/* 問答區兩欄等高：回答框撐滿右欄，過長時在框內捲動 */
-#portal-answer {
+/* 問答區佔一個螢幕高度（同後台逐頁檢查 #review-screen）；兩欄等高，
+   問題框與回答框撐滿剩餘高度，按鈕列與查詢資訊維持原高 */
+#portal-qa-pane {
+    height: calc(100vh - 2 * var(--size-4, 16px));
+    min-height: 480px;
+}
+#portal-qa-pane > .column {
+    min-height: 0;
+    flex-wrap: nowrap !important;
+}
+.portal-question-group,
+.portal-question-group > .styler {
+    flex: 1 1 0 !important;
+    display: flex !important;
+    flex-direction: column;
+    min-height: 0;
+}
+.portal-question-group .form:has(#portal-question) {
+    flex: 1 1 0 !important;
+    display: flex !important;
+    flex-direction: column;
+    min-height: 0;
+}
+#portal-question {
+    flex: 1 1 0 !important;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+#portal-question > label,
+#portal-question .input-container {
     flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+#portal-question textarea {
+    flex: 1 1 0;
+    height: auto !important;
+    min-height: 0;
+    overflow-y: auto !important;
+}
+/* 回答框撐滿右欄剩餘高度，回答過長時在框內捲動 */
+#portal-answer {
+    flex: 1 1 0 !important;
+    min-height: 0;
+    overflow-y: auto;
 }
 /* 尚未回答時顯示提示文字，而不是一塊空白框 */
 #portal-answer .md:empty::before {
     content: "送出問題後，回答會顯示在這裡。";
     color: var(--body-text-color-subdued);
 }
+/* 回答下方的查詢資訊維持內容高度，剩餘高度留給回答框 */
+#portal-query-summary {
+    flex: 0 0 auto !important;
+}
 """
+
+
+def citation_summary(answer: str, evidence: list[object]) -> str:
+    """回答引用的來源：對應到的手冊頁碼，以及從回答中拉出的原始引用標記。"""
+    lines = []
+    pages = [
+        f"{item['document_name']} 第 {'、'.join(str(page) for page in item['pages'])} 頁"
+        if item["pages"] else str(item["document_name"])
+        for item in cited_sources(answer, evidence)
+    ]
+    if pages:
+        lines.append(f"**引用頁碼：** {'；'.join(pages)}")
+    blocks = [f"`[{block.strip()}]`" for block in citation_blocks(answer)]
+    if blocks:
+        lines.append(f"**引用標記：** {' '.join(blocks)}")
+    return "  \n".join(lines)
 
 
 def project_header_text(project: Project) -> str:
     return (
-        f"### {project.display_name}\n"
-        f"車型：`{project.vehicle_name}`｜手冊版本：`{project.manual_version}`"
+        f"專案：`{project.display_name}` | 車型：`{project.vehicle_name}`｜手冊版本：`{project.manual_version}`"
     )
 
 
@@ -164,12 +227,17 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         )
         detail = evidence_detail(selected, values) if selected else ""
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
+        with gr.Group():
+            summary = (
+                f"✅ 回答完成｜策略 {result.method}｜模型 {result.execution_metadata.get('model', '預設')}｜耗時 {result.duration_seconds:.3f} 秒" + (
+                    f"｜⚡ 來自快取（原耗時 {result.execution_metadata.get('original_latency_sec', '未知')} 秒）"
+                    if result.query_cache_hit else ""
+                )
+            )
+            citations = citation_summary(result.answer, result.evidence)
         yield (
-            f"✅ 回答完成｜策略 {result.method}｜模型 {result.execution_metadata.get('model', '預設')}｜耗時 {result.duration_seconds:.3f} 秒" + (
-                f"｜⚡ 來自快取（原耗時 {result.execution_metadata.get('original_latency_sec', '未知')} 秒）"
-                if result.query_cache_hit else ""
-            ),
-            f"{result.answer}{warning}",
+            f"{summary}\n\n{citations}" if citations else summary,
+            f"{strip_citations(result.answer)}{warning}",
             rows,
             selector,
             detail,
@@ -225,18 +293,19 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                     allow_custom_value=True,
                     value=initial_project_id,
                 )
-                project_header = gr.Markdown(initial_header, elem_id="portal-project-header")
                 with gr.Row(elem_classes="button-row"):
                     refresh_button = gr.Button("重新整理可用專案", elem_classes="rounded-button")
 
         with gr.Accordion("維修問答", open=True, elem_classes=["static-section", "bold-title"]):
-            with gr.Row(equal_height=True):
+            project_header = gr.Markdown(initial_header, elem_id="portal-project-header")
+            with gr.Row(equal_height=True, elem_id="portal-qa-pane"):
                 with gr.Column():
-                    with gr.Group():
+                    with gr.Group(elem_classes="portal-question-group"):
                         question = gr.Textbox(
                             label="維修問題",
                             lines=8,
                             placeholder="例如：更換前煞車來令片的步驟與螺栓扭力規格是什麼？",
+                            elem_id="portal-question",
                         )
                         with gr.Row(elem_classes="button-row"):
                             ask_button = gr.Button(
@@ -248,17 +317,17 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                                 elem_classes="rounded-button",
                             )
                             clear_button = gr.Button("清除", elem_classes="rounded-button")
-                    status = gr.Markdown(elem_classes="collapse-when-empty")
                 with gr.Column():
                     answer = gr.Markdown(
                         label="系統回答",
                         show_label=True,
                         container=True,
-                        padding=True,
-                        min_height=280,
-                        max_height=640,
                         buttons=["copy"],
                         elem_id="portal-answer",
+                    )
+                    # 同後台問答測試：回答下方顯示查詢資訊，回答中的引用標記拉到這裡
+                    status = gr.Markdown(
+                        label="查詢資訊", elem_id="portal-query-summary", elem_classes="collapse-when-empty",
                     )
 
         with gr.Accordion("回答依據的手冊證據", open=True, elem_classes=["bold-title"]):
@@ -271,7 +340,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 )
                 evidence_selector = gr.Dropdown(label="查看證據全文")
             evidence_markdown = gr.Markdown(
-                container=True, padding=True, max_height=480, elem_classes="collapse-when-empty",
+                container=True, max_height=480, elem_classes="collapse-when-empty",
             )
 
         with gr.Accordion("案例紀錄", open=False, elem_classes=["bold-title"]):
