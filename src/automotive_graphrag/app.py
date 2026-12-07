@@ -123,8 +123,15 @@ def finished_stamp() -> str:
 
 
 def project_table_rows(store: ProjectStore) -> list[list[str | int]]:
-    """Project table rows with the update time shown in Taiwan time."""
-    return [[*row[:-1], display_time(row[-1])] for row in store.table_rows()]
+    """Project table rows with the update time shown in Taiwan time.
+
+    「啟用」欄顯示前台實際可否查詢：除了管理者的啟用設定，也必須已完成建圖（INDEXED），
+    與 ProjectStore.queryable_projects() 的條件一致；儲存的啟用設定本身不變。
+    """
+    return [
+        [*row[:4], bool(row[4]) and row[3] == "INDEXED", display_time(row[5])]
+        for row in store.table_rows()
+    ]
 
 
 def apply_margins_to_all_rows(rows: object | None, margins: list[object]) -> list[list[object]]:
@@ -4525,7 +4532,10 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         allow_custom_value=False,
                     )
                     selected_project_details = gr.JSON(label="專案資料", visible=False, elem_classes="padded-block")
-                    project_enabled = gr.Checkbox(label="啟用一般使用者查詢", value=True)
+                    project_enabled = gr.Checkbox(
+                        label="啟用一般使用者查詢", value=True,
+                        info="專案還需完成建圖（索引狀態為 INDEXED）才會出現在前台；專案清單的「啟用」欄顯示前台實際是否可查詢。",
+                    )
                     with gr.Row(elem_classes="button-row"):
                         open_project_button = gr.Button("開啟專案", variant="primary", elem_classes="rounded-button")
                         update_project_enabled_button = gr.Button("更新啟用狀態", elem_classes="rounded-button")
