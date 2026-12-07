@@ -3598,12 +3598,19 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         next_active = None if project_id == active_id else active_id
         return f"✅ 已刪除專案 {project_id}", *refresh_project_views(None, next_active), False
 
-    def export_selected_project(project_id: str | None, include_cache: bool):
+    def export_selected_project(project_id: str | None, include_cache: bool, progress=gr.Progress()):
         project_id = selected_project_id(project_id)
         if not project_id:
             return "❌ 請先選擇專案", gr.File(value=None, visible=False)
+
+        def report(done: int, total: int, name: str) -> None:
+            desc = f"📦 打包中 {done / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB"
+            progress(done / total if total else 0.0, desc=f"{desc}｜{name}" if name else desc)
+
         try:
-            archive = build_project_archive(store, project_id, include_cache=bool(include_cache))
+            archive = build_project_archive(
+                store, project_id, include_cache=bool(include_cache), progress_callback=report
+            )
         except ProjectError as exc:
             return f"❌ {exc}", gr.File(value=None, visible=False)
         size_mb = archive.stat().st_size / 1024 / 1024
@@ -4543,6 +4550,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         delete_button = gr.Button("刪除專案", variant="stop", elem_classes="rounded-button")
                     # 由匯出按鈕的確認對話框寫入（是否包含 LLM 快取），不顯示於畫面
                     export_include_cache = gr.Checkbox(visible=False)
+                    # 匯出進度條與結果顯示在按鈕正下方；先寫入「準備打包」讓區塊可見，進度條才看得到
+                    project_export_status = gr.Markdown(elem_classes="collapse-when-empty")
                     project_export_file = gr.File(label="專案匯出檔", visible=False, interactive=False)
                     # 由刪除按鈕的確認對話框寫入，不顯示於畫面
                     delete_confirmation = gr.Checkbox(visible=False)
@@ -5773,11 +5782,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 gr.Button(visible=project_id not in SPECIAL_PROJECT_OPTIONS),
                 gr.Button(visible=project_id not in SPECIAL_PROJECT_OPTIONS),
                 gr.File(value=None, visible=False),
+                "",
             ),
             inputs=selected_project,
             outputs=[selected_project_details, project_enabled, open_project_button, update_project_enabled_button,
                      new_project_group, import_project_group,
-                     delete_button, export_project_button, project_export_file],
+                     delete_button, export_project_button, project_export_file, project_export_status],
         )
         selected_project.change(
             portal_defaults_view,
@@ -5819,9 +5829,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 "按「確定」包含快取；按「取消」不包含快取。')"
             ),
         ).then(
+            lambda: ("📦 準備打包…", gr.File(value=None, visible=False)),
+            outputs=[project_export_status, project_export_file],
+            show_progress="hidden",
+        ).then(
             export_selected_project,
             inputs=[selected_project, export_include_cache],
-            outputs=[result, project_export_file],
+            outputs=[project_export_status, project_export_file],
         )
         project_import_file.change(
             lambda path: gr.Button(interactive=bool(path)),

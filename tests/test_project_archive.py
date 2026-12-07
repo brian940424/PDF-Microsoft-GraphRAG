@@ -54,6 +54,18 @@ class ProjectArchiveTests(unittest.TestCase):
         self.assertTrue((root / "exports").is_dir())
         self.assertEqual([p.name for p in self.target.root.iterdir()], ["L33-SM3E"])
 
+    def test_export_reports_byte_progress_up_to_total(self) -> None:
+        calls: list[tuple[int, int, str]] = []
+
+        export_project(self.source, "L33-SM3E", progress_callback=lambda *args: calls.append(args))
+
+        self.assertEqual(calls[0][0], 0)
+        total = calls[-1][1]
+        self.assertGreater(total, 0)
+        self.assertEqual(calls[-1][0], total)
+        self.assertEqual([done for done, _, _ in calls], sorted(done for done, _, _ in calls))
+        self.assertFalse(any("cache" in name.split("/")[0:2] for _, _, name in calls))
+
     def test_cache_is_exported_when_requested(self) -> None:
         archive = export_project(self.source, "L33-SM3E", include_cache=True)
 

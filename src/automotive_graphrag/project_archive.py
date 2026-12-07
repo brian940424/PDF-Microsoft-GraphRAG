@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from typing import Callable
 
 from .projects import (
     INDEXING_LOCK_FILE,
@@ -32,12 +33,23 @@ EXCLUDED_NAMES = {".env", INDEXING_LOCK_FILE}
 CACHE_DIRECTORY = PurePosixPath("graphrag", "cache")
 CACHE_DIRECTORIES = (CACHE_DIRECTORY, PurePosixPath("cache"))
 MAX_UNCOMPRESSED_BYTES = 20 * 1024**3
+EXPORT_CHUNK_BYTES = 8 * 1024**2
 # Files whose `project_id` fields are rewritten when a project is imported under a new ID.
 REWRITTEN_SUFFIXES = {".json", ".jsonl"}
 
 
-def export_project(store: ProjectStore, project_id: str, *, include_cache: bool = False) -> Path:
-    """Write `project_id` to a zip in a fresh temporary directory and return its path."""
+def export_project(
+    store: ProjectStore,
+    project_id: str,
+    *,
+    include_cache: bool = False,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+) -> Path:
+    """Write `project_id` to a zip in a fresh temporary directory and return its path.
+
+    `progress_callback(done_bytes, total_bytes, relative_name)` is called while files are written,
+    at least once per file and every `EXPORT_CHUNK_BYTES` within large files.
+    """
     project = store.get(project_id)
     project_path = store.path_for(project_id)
     if project.status in BUSY_STATUSES or project_indexing_locked(project_path):
@@ -53,15 +65,31 @@ def export_project(store: ProjectStore, project_id: str, *, include_cache: bool 
         "include_cache": include_cache,
     }
     try:
+        files: list[tuple[Path, PurePosixPath]] = []
+        for path in sorted(project_path.rglob("*")):
+            relative = PurePosixPath(path.relative_to(project_path).as_posix())
+            if path.is_symlink() or not path.is_file() or path.name in EXCLUDED_NAMES:
+                continue
+            if not include_cache and any(relative.parts[: len(item.parts)] == item.parts for item in CACHE_DIRECTORIES):
+                continue
+            files.append((path, relative))
+        total = sum(path.stat().st_size for path, _ in files)
+        done = 0
+        if progress_callback:
+            progress_callback(0, total, "")
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
-            for path in sorted(project_path.rglob("*")):
-                relative = PurePosixPath(path.relative_to(project_path).as_posix())
-                if path.is_symlink() or not path.is_file() or path.name in EXCLUDED_NAMES:
-                    continue
-                if not include_cache and any(relative.parts[: len(item.parts)] == item.parts for item in CACHE_DIRECTORIES):
-                    continue
-                archive.write(path, f"{project.project_id}/{relative}")
+            for path, relative in files:
+                info = zipfile.ZipInfo.from_file(path, f"{project.project_id}/{relative}")
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as target:
+                    while chunk := source.read(EXPORT_CHUNK_BYTES):
+                        target.write(chunk)
+                        done += len(chunk)
+                        if progress_callback:
+                            progress_callback(done, total, str(relative))
+                if progress_callback:
+                    progress_callback(done, total, str(relative))
     except OSError as exc:
         shutil.rmtree(directory, ignore_errors=True)
         raise ProjectError(f"無法匯出專案：{exc}") from exc
