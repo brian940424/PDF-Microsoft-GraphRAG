@@ -14,9 +14,67 @@ from .downloads import stage_downloads
 from .evidence import added_by_line, evidence_page_label
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
+from .ui_styles import BASE_CSS
 
 
 EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
+
+PORTAL_CSS = BASE_CSS + """
+/* 內容隨螢幕寬度伸縮，寬螢幕上最多 1280px 並置中；
+   必須指定 width，否則在 flex 外層下 margin:auto 會讓容器縮成內容寬度 */
+.gradio-container {
+    width: 100% !important;
+    max-width: 1280px !important;
+    margin: 0 auto !important;
+}
+/* 重新整理按鈕維持一般按鈕高度，與下拉選單的輸入框底部對齊，不被撐成整塊 */
+#portal-project-row {
+    align-items: flex-end;
+}
+#portal-project-row > button {
+    align-self: flex-end;
+    margin-bottom: var(--block-padding);
+}
+/* 按鈕文字不換行 */
+.button-row button {
+    white-space: nowrap;
+}
+/* 專案資訊列與上方選單保持距離 */
+#portal-project-header {
+    padding: var(--spacing-sm) var(--block-padding) 0;
+}
+/* 問題與回答兩欄等高：回答框撐滿右欄，過長時在框內捲動 */
+#portal-answer {
+    flex: 1 1 auto;
+}
+/* 尚未回答時顯示提示文字，而不是一塊空白框 */
+#portal-answer .md:empty::before {
+    content: "送出問題後，回答會顯示在這裡。";
+    color: var(--body-text-color-subdued);
+}
+/* 手機等窄螢幕縮小外距，讓內容多一點寬度 */
+@media (max-width: 640px) {
+    .gradio-container {
+        padding-left: var(--spacing-md) !important;
+        padding-right: var(--spacing-md) !important;
+    }
+    /* 按鈕換行後一律撐滿整列，避免寬窄不一 */
+    #portal-project-row > button,
+    .button-row button {
+        flex: 1 1 100% !important;
+    }
+    #portal-project-row > button {
+        margin-bottom: 0;
+    }
+}
+"""
+
+
+def project_header_text(project: Project) -> str:
+    return (
+        f"### {project.display_name}\n"
+        f"車型：`{project.vehicle_name}`｜手冊版本：`{project.manual_version}`"
+    )
 
 
 class UserPortalService:
@@ -111,11 +169,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 "### 專案無法使用", f"❌ {exc}", "", [], gr.Dropdown(choices=[]), "", [], "",
                 gr.Button(interactive=False), gr.Button(interactive=False),
             )
-        header = (
-            f"### {project.display_name}\n"
-            f"車型：`{project.vehicle_name}`｜手冊版本：`{project.manual_version}`"
-        )
-        return (header, *empty[:-2], gr.Button(interactive=True), gr.Button(interactive=True))
+        return (project_header_text(project), *empty[:-2], gr.Button(interactive=True), gr.Button(interactive=True))
 
     def ask(project_id: str | None, question: str, bypass_cache: bool = False):
         empty = ("", [], gr.Dropdown(choices=[]), "", [], "")
@@ -178,11 +232,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     available_projects = portal.choices()
     initial_project_id = available_projects[0][1] if len(available_projects) == 1 else None
     if initial_project_id:
-        initial_project = portal.selected_project(initial_project_id)
-        initial_header = (
-            f"### {initial_project.display_name}\n"
-            f"車型：`{initial_project.vehicle_name}`｜手冊版本：`{initial_project.manual_version}`"
-        )
+        initial_header = project_header_text(portal.selected_project(initial_project_id))
     elif available_projects:
         initial_header = "### 尚未選擇車型／專案"
     else:
@@ -197,92 +247,107 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     with gr.Blocks(title="汽車維修手冊問答助手") as demo:
         gr.Markdown("# 汽車維修手冊問答助手")
         gr.Markdown("選擇車型與手冊版本後輸入維修問題；回答下方會列出採用的原始手冊證據。")
-        with gr.Row():
-            project_selector = gr.Dropdown(
-                choices=available_projects,
-                label="車型／專案",
-                allow_custom_value=True,
-                value=initial_project_id,
-            )
-            refresh_button = gr.Button("重新整理可用專案")
-        project_header = gr.Markdown(initial_header)
-        with gr.Row():
-            with gr.Column():
-                question = gr.Textbox(label="維修問題", lines=6)
-                with gr.Row():
-                    ask_button = gr.Button("送出問題", variant="primary", interactive=bool(initial_project_id))
-                    regenerate_button = gr.Button("重新生成（略過快取）", interactive=bool(initial_project_id))
-                    clear_button = gr.Button("清除")
-                status = gr.Markdown()
-            with gr.Column():
-                answer = gr.Markdown(label="系統回答")
         evidence_state = gr.State([])
         query_id_state = gr.State("")
-        evidence_table = gr.Dataframe(
-            headers=EVIDENCE_COLUMNS,
-            interactive=False,
-            datatype=["number", "str", "str", "number", "str", "number"],
-            label="回答採用的 Evidence",
-        )
-        evidence_selector = gr.Dropdown(label="查看證據全文")
-        evidence_markdown = gr.Markdown()
-        gr.Markdown("### 案例紀錄")
-        case_note = gr.Textbox(label="案例備註", lines=2)
-        with gr.Row():
-            save_case_button = gr.Button("將本次問答加入案例")
-            export_cases_button = gr.Button("匯出此專案案例")
-        case_result = gr.Markdown()
-        with gr.Row():
-            cases_json = gr.File(label="案例 JSON")
-            cases_csv = gr.File(label="案例 CSV")
-        with gr.Accordion("維修步驟與記錄表（未來擴充）", open=False):
-            gr.Markdown("此區預留給結構化維修步驟、技師處置與完工紀錄。")
 
+        with gr.Accordion("① 選擇車型", open=True, elem_classes=["static-section", "bold-title"]):
+            with gr.Row(elem_id="portal-project-row"):
+                project_selector = gr.Dropdown(
+                    choices=available_projects,
+                    label="車型／專案",
+                    allow_custom_value=True,
+                    value=initial_project_id,
+                    scale=4,
+                    min_width=240,
+                )
+                refresh_button = gr.Button(
+                    "重新整理可用專案", scale=0, min_width=160, elem_classes="rounded-button",
+                )
+            project_header = gr.Markdown(initial_header, elem_id="portal-project-header")
+
+        with gr.Accordion("② 維修問答", open=True, elem_classes=["static-section", "bold-title"]):
+            with gr.Row(equal_height=True):
+                # 兩欄各至少 360px；螢幕放不下兩欄時自動改成上下排
+                with gr.Column(min_width=360):
+                    with gr.Group():
+                        question = gr.Textbox(
+                            label="維修問題",
+                            lines=8,
+                            placeholder="例如：更換前煞車來令片的步驟與螺栓扭力規格是什麼？",
+                        )
+                        with gr.Row(elem_classes="button-row"):
+                            ask_button = gr.Button(
+                                "送出問題", variant="primary", interactive=bool(initial_project_id),
+                                min_width=120, elem_classes="rounded-button",
+                            )
+                            regenerate_button = gr.Button(
+                                "重新生成（略過快取）", interactive=bool(initial_project_id),
+                                min_width=200, elem_classes="rounded-button",
+                            )
+                            clear_button = gr.Button("清除", scale=0, min_width=80, elem_classes="rounded-button")
+                    status = gr.Markdown(elem_classes="collapse-when-empty")
+                with gr.Column(min_width=360):
+                    answer = gr.Markdown(
+                        label="系統回答",
+                        show_label=True,
+                        container=True,
+                        padding=True,
+                        min_height=280,
+                        max_height=640,
+                        buttons=["copy"],
+                        elem_id="portal-answer",
+                    )
+
+        with gr.Accordion("③ 回答依據的手冊證據", open=True, elem_classes=["bold-title"]):
+            with gr.Group():
+                evidence_table = gr.Dataframe(
+                    headers=EVIDENCE_COLUMNS,
+                    interactive=False,
+                    datatype=["number", "str", "str", "number", "str", "number"],
+                    label="回答採用的 Evidence",
+                )
+                evidence_selector = gr.Dropdown(label="查看證據全文")
+            evidence_markdown = gr.Markdown(
+                container=True, padding=True, max_height=480, elem_classes="collapse-when-empty",
+            )
+
+        with gr.Accordion("④ 案例紀錄", open=False, elem_classes=["bold-title"]):
+            with gr.Group():
+                case_note = gr.Textbox(label="案例備註", lines=2, placeholder="記錄車輛狀況、處置結果等，方便日後查找")
+                with gr.Row(elem_classes="button-row"):
+                    save_case_button = gr.Button("將本次問答加入案例", variant="primary", elem_classes="rounded-button")
+                    export_cases_button = gr.Button("匯出此專案案例", elem_classes="rounded-button")
+            case_result = gr.Markdown(elem_classes="collapse-when-empty")
+            with gr.Row():
+                cases_json = gr.File(label="案例 JSON")
+                cases_csv = gr.File(label="案例 CSV")
+
+        project_outputs = [
+            project_header,
+            status,
+            answer,
+            evidence_table,
+            evidence_selector,
+            evidence_markdown,
+            evidence_state,
+            query_id_state,
+            ask_button,
+            regenerate_button,
+        ]
+        answer_outputs = [
+            status, answer, evidence_table, evidence_selector, evidence_markdown, evidence_state, query_id_state,
+        ]
         refresh_button.click(
             refreshed_project_dropdown,
             inputs=project_selector,
             outputs=project_selector,
-        ).then(
-            project_view,
-            inputs=project_selector,
-            outputs=[
-                project_header,
-                status,
-                answer,
-                evidence_table,
-                evidence_selector,
-                evidence_markdown,
-                evidence_state,
-                query_id_state,
-                ask_button,
-                regenerate_button,
-            ],
-        )
-        project_selector.change(
-            project_view,
-            inputs=project_selector,
-            outputs=[
-                project_header,
-                status,
-                answer,
-                evidence_table,
-                evidence_selector,
-                evidence_markdown,
-                evidence_state,
-                query_id_state,
-                ask_button,
-                regenerate_button,
-            ],
-        )
-        ask_button.click(
-            ask,
-            inputs=[project_selector, question],
-            outputs=[status, answer, evidence_table, evidence_selector, evidence_markdown, evidence_state, query_id_state],
-        )
+        ).then(project_view, inputs=project_selector, outputs=project_outputs)
+        project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
+        ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
         regenerate_button.click(
             lambda project_id, prompt: ask(project_id, prompt, True),
             inputs=[project_selector, question],
-            outputs=[status, answer, evidence_table, evidence_selector, evidence_markdown, evidence_state, query_id_state],
+            outputs=answer_outputs,
         )
         evidence_selector.input(
             evidence_detail,
@@ -307,7 +372,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
 
 
 def main() -> None:
-    create_portal_app().queue(default_concurrency_limit=1).launch()
+    create_portal_app().queue(default_concurrency_limit=1).launch(css=PORTAL_CSS)
 
 
 if __name__ == "__main__":
