@@ -82,6 +82,12 @@ from .retrieval_experiments import (
 from .source_sampling import SourceSample, SourceSamplingService
 from .vision import DEFAULT_VISION_SCOPE, SCOPE_ALL, SCOPE_DIAGRAMS, SCOPE_FIGURES, SCOPE_TABLES, VISION_REASONING_EFFORT_OPTIONS, VisionSettings
 
+# 開啟專案後、切到 3D 儀表板分頁前顯示；切換分頁時才產生儀表板
+DASHBOARD_PENDING_HTML = (
+    '<div style="padding:48px 24px;text-align:center;border:1px dashed #c9d4ea;background:#f4f6fb;'
+    'border-radius:16px;color:#6b7280">⏳ 正在載入 3D 儀表板…</div>'
+)
+
 
 NEW_PROJECT_OPTION = "__new_project__"
 NEW_PROJECT_LABEL = "+ 新增專案..."
@@ -1113,7 +1119,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             active_project_label(project.project_id),
             asdict(project),
             key,
-            f"✅ 已開啟專案 {project.project_id}，後續分頁將使用此專案",
+            f"⏳ 正在載入專案 {project.project_id}…",
             connection_status(project.project_id),
         )
 
@@ -2361,6 +2367,25 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         return gr.update(value=experiment_progress_markup(completed, total, status), visible=visible)
 
     hidden_progress = gr.update(visible=False)
+
+    def open_project_progress_update(completed: int, total: int, stage: str):
+        percent = round(completed * 100 / total) if total else 0
+        return gr.update(
+            visible=True,
+            value=(
+                '<div style="width:100%;padding:0.25rem 0">'
+                f'<progress value="{completed}" max="{max(total, 1)}" '
+                'style="width:100%;height:1rem;accent-color:var(--color-accent)"></progress>'
+                '<div style="display:flex;justify-content:space-between;gap:1rem">'
+                f'<span>⏳ {html.escape(stage)}</span><span>{completed} / {total} 步驟｜{percent}%</span></div></div>'
+            ),
+        )
+
+    def open_project_finished(project_id: str | None, message: str):
+        """全部分頁載入完成才顯示「已開啟」，並收起進度條。"""
+        if project_id and (message or "").startswith("⏳"):
+            message = f"✅ 已開啟專案 {project_id}，後續分頁將使用此專案"
+        return hidden_progress, message
 
     def stream_with_progress(task, render, job: Job | None = None):
         """在背景執行 task(report)，每次 report(...) 時 yield render(...)，最後回傳 task 的結果。
@@ -4555,6 +4580,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                     project_export_file = gr.File(label="專案匯出檔", visible=False, interactive=False)
                     # 由刪除按鈕的確認對話框寫入，不顯示於畫面
                     delete_confirmation = gr.Checkbox(visible=False)
+                open_project_progress = gr.HTML(visible=False)
                 open_project_result = gr.Markdown(elem_classes="collapse-when-empty")
                 project_activation_result = gr.Markdown(elem_classes="collapse-when-empty")
 
@@ -5555,6 +5581,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
         with gr.Tab("5 3D 儀表板", interactive=False) as dashboard_tab:
             dashboard_view = gr.HTML(dashboard_iframe(None, None))
+            dashboard_loaded_project = gr.State(None)
             dashboard_refresh_button = gr.Button("重新載入儀表板", elem_classes=["rounded-button"])
             gr.Markdown(
                 "### 地圖說明\n"
@@ -5727,46 +5754,66 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             experiment_metric_flag_values, inputs=active_project_id,
             outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics],
         )
-        open_project_button.click(
-            open_project,
-            inputs=selected_project,
-            outputs=[active_project_id, active_project_banner, selected_project_details, api_key, open_project_result, connection_state],
-        ).then(
-            workspace_tab_states, inputs=active_project_id, outputs=workspace_lock_outputs,
-        ).then(
-            active_project_views,
-            inputs=active_project_id,
-            outputs=[document_table, processing_options_table, target_documents, document_empty_notice,
-                     automatic_question_set, sampling_sections],
-        ).then(
-            automatic_qa_saved_view,
-            inputs=active_project_id,
-            outputs=[autoqa_result, autoqa_questions_table, autoqa_question_set_state, autoqa_summary,
-                     autoqa_table, autoqa_generation_status, autoqa_judge_button, autoqa_response_type],
-        ).then(**autoqa_table_refresh).then(
-            automatic_qa_metric_flag_values,
-            inputs=[active_project_id, autoqa_question_set_state],
-            outputs=[autoqa_enable_llm_judge, autoqa_enable_classic_metrics],
-        ).then(
-            autoqa_question_set_choices,
-            inputs=[active_project_id, autoqa_question_set_state],
-            outputs=autoqa_question_set_selector,
-        ).then(
-            lambda: (hidden_progress,) * 3,
-            outputs=[autoqa_generate_progress, autoqa_answer_progress, autoqa_judge_progress],
-        ).then(
-            experiment_view,
-            inputs=active_project_id,
-            outputs=[experiment_status, experiment_question_set_state, experiment_question_preview,
-                     experiment_summary_table, experiment_dataset_summary_table, experiment_result_table,
-                     experiment_max_concurrency, experiment_judge_model,
-                     experiment_generation_status, experiment_evaluate_button, experiment_evaluation_mode],
-        ).then(refresh_experiment_groups, inputs=experiment_group_revision, outputs=experiment_group_revision).then(
-            experiment_progress_views, inputs=active_project_id,
-            outputs=[experiment_progress_bar, experiment_evaluate_progress],
-        ).then(**experiment_table_refresh).then(
-            experiment_metric_flag_values, inputs=active_project_id,
-            outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics],
+        # 開啟專案分階段載入各分頁；每個階段完成後推進按鈕下方的進度條
+        open_project_stages = [
+            ("讀取專案設定", [
+                dict(fn=open_project, inputs=selected_project,
+                     outputs=[active_project_id, active_project_banner, selected_project_details, api_key,
+                              open_project_result, connection_state]),
+                dict(fn=workspace_tab_states, inputs=active_project_id, outputs=workspace_lock_outputs),
+            ]),
+            ("載入文件與建圖", [
+                dict(fn=active_project_views, inputs=active_project_id,
+                     outputs=[document_table, processing_options_table, target_documents, document_empty_notice,
+                              automatic_question_set, sampling_sections]),
+            ]),
+            ("載入自動問答測試", [
+                dict(fn=automatic_qa_saved_view, inputs=active_project_id,
+                     outputs=[autoqa_result, autoqa_questions_table, autoqa_question_set_state, autoqa_summary,
+                              autoqa_table, autoqa_generation_status, autoqa_judge_button, autoqa_response_type]),
+                autoqa_table_refresh,
+                dict(fn=automatic_qa_metric_flag_values, inputs=[active_project_id, autoqa_question_set_state],
+                     outputs=[autoqa_enable_llm_judge, autoqa_enable_classic_metrics]),
+                dict(fn=autoqa_question_set_choices, inputs=[active_project_id, autoqa_question_set_state],
+                     outputs=autoqa_question_set_selector),
+                dict(fn=lambda: (hidden_progress,) * 3,
+                     outputs=[autoqa_generate_progress, autoqa_answer_progress, autoqa_judge_progress]),
+            ]),
+            ("載入檢索實驗", [
+                dict(fn=experiment_view, inputs=active_project_id,
+                     outputs=[experiment_status, experiment_question_set_state, experiment_question_preview,
+                              experiment_summary_table, experiment_dataset_summary_table, experiment_result_table,
+                              experiment_max_concurrency, experiment_judge_model,
+                              experiment_generation_status, experiment_evaluate_button, experiment_evaluation_mode]),
+                dict(fn=refresh_experiment_groups, inputs=experiment_group_revision, outputs=experiment_group_revision),
+                dict(fn=experiment_progress_views, inputs=active_project_id,
+                     outputs=[experiment_progress_bar, experiment_evaluate_progress]),
+                experiment_table_refresh,
+                dict(fn=experiment_metric_flag_values, inputs=active_project_id,
+                     outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics]),
+            ]),
+        ]
+        open_project_event = open_project_button.click(
+            lambda: open_project_progress_update(0, len(open_project_stages), open_project_stages[0][0]),
+            outputs=open_project_progress,
+            show_progress="hidden",
+        )
+        for stage_index, (_stage, stage_steps) in enumerate(open_project_stages):
+            for step in stage_steps:
+                open_project_event = open_project_event.then(**step)
+            if stage_index + 1 < len(open_project_stages):
+                open_project_event = open_project_event.then(
+                    lambda done=stage_index + 1: open_project_progress_update(
+                        done, len(open_project_stages), open_project_stages[done][0]
+                    ),
+                    outputs=open_project_progress,
+                    show_progress="hidden",
+                )
+        open_project_event.then(
+            open_project_finished,
+            inputs=[active_project_id, open_project_result],
+            outputs=[open_project_progress, open_project_result],
+            show_progress="hidden",
         )
         selected_project.change(
             lambda project_id: (
@@ -6414,7 +6461,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[query_history_table, query_history_ids],
             show_progress="hidden",
         )
-        for history_trigger in (query_history_refresh.click, query_tab.select, active_project_id.change):
+        # 換專案時只清空表格；切到「2 問答測試」分頁時才讀取歷史（大型專案讀取要數秒）
+        active_project_id.change(
+            lambda: ([], []), outputs=[query_history_table, query_history_ids], show_progress="hidden",
+        )
+        for history_trigger in (query_history_refresh.click, query_tab.select):
             history_trigger(
                 load_query_history,
                 inputs=query_project,
@@ -6682,7 +6733,20 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[autoqa_judge_model, autoqa_judge_selection_status],
             show_progress="hidden",
         )
-        active_project_id.change(render_dashboard, inputs=active_project_id, outputs=dashboard_view)
+        # 3D 儀表板的 HTML 可達數十 MB，開啟專案時不產生；切到「5 3D 儀表板」分頁才載入，
+        # 同一專案已載入過就不重複產生
+        active_project_id.change(
+            lambda project_id: (dashboard_iframe(None, None) if not project_id else DASHBOARD_PENDING_HTML, None),
+            inputs=active_project_id,
+            outputs=[dashboard_view, dashboard_loaded_project],
+            show_progress="hidden",
+        )
+        dashboard_tab.select(
+            lambda project_id, loaded: (gr.update(), loaded) if project_id and project_id == loaded
+            else (render_dashboard(project_id), project_id),
+            inputs=[active_project_id, dashboard_loaded_project],
+            outputs=[dashboard_view, dashboard_loaded_project],
+        )
         running_job_outputs = [
             preprocess_button, preprocess_stop_button,
             index_button, index_stop_button,
@@ -6708,7 +6772,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         # generate section is also re-checked whenever running jobs are re-checked.
         for trigger in (active_project_id.change, running_jobs_timer.tick):
             trigger(**autoqa_section_views, concurrency_limit=None)
-        dashboard_refresh_button.click(render_dashboard, inputs=active_project_id, outputs=dashboard_view)
+        dashboard_refresh_button.click(
+            lambda project_id: (render_dashboard(project_id), project_id),
+            inputs=active_project_id,
+            outputs=[dashboard_view, dashboard_loaded_project],
+        )
     return demo
 
 

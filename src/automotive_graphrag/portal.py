@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import io
+import math
 import os
+import threading
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,8 +25,6 @@ from .ui_styles import BASE_CSS
 
 
 EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
-# 社群報告可能涵蓋數十頁，原文頁面只渲染前幾頁
-MAX_EVIDENCE_PAGE_IMAGES = 6
 
 PORTAL_CSS = BASE_CSS + """
 /* 維修問答區開頭的專案說明，與下方問答欄保持距離 */
@@ -87,14 +88,39 @@ PORTAL_CSS = BASE_CSS + """
 #portal-query-summary {
     flex: 0 0 auto !important;
 }
-/* 原文 PDF 頁面預設顯示一張直式 A4（210:297）；多頁時在框內往下捲 */
-#portal-evidence-pages .grid-wrap {
+/* 證據全文與原文頁面兩欄等高：高度由右欄（一張直式 A4 頁面＋換頁列）決定，
+   左欄不撐高（contain: size），全文過長時在框內捲動 */
+#portal-evidence-pane {
+    align-items: stretch !important;
+}
+#portal-evidence-text {
+    contain: size;
+    overflow-y: auto;
+}
+#portal-evidence-text .md:empty::before {
+    content: "選擇證據後，全文會顯示在這裡。";
+    color: var(--body-text-color-subdued);
+}
+#portal-evidence-page {
     aspect-ratio: 210 / 297;
     height: auto !important;
-    max-height: none !important;
 }
-#portal-evidence-pages .thumbnail-item {
-    aspect-ratio: 210 / 297;
+#portal-evidence-page img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+#portal-evidence-pager {
+    align-items: center;
+    flex-wrap: nowrap !important;
+}
+#portal-evidence-pager > button {
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+}
+#portal-evidence-page-indicator {
+    flex: 1 1 auto !important;
+    text-align: center;
 }
 """
 
@@ -172,28 +198,44 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     cases = CaseService(store, queries)
     documents = DocumentService(store)
 
-    def evidence_pages(
-        project_id: str | None, evidence_id: str | None, values: list[dict[str, object]],
-    ) -> list[tuple[Image.Image, str]]:
-        """選取證據所在的原始 PDF 頁面（PNG），供與證據文字對照。"""
+    def no_evidence_page(message: str = ""):
+        """換頁元件的空白狀態：沒有頁面、不顯示換頁按鈕。"""
+        return None, gr.Button(visible=False), message, gr.Button(visible=False), 0
+
+    def evidence_page_view(
+        project_id: str | None, evidence_id: str | None, values: list[dict[str, object]], index: int = 0,
+    ):
+        """選取證據所在的原始 PDF 頁面（一次一頁，換頁時才渲染），供與證據文字對照。"""
         item = next((value for value in values or [] if value.get("evidence_id") == evidence_id), None)
-        if not project_id or item is None or item.get("page") is None:
-            return []
+        if not project_id or item is None:
+            return no_evidence_page()
+        if item.get("page") is None:
+            return no_evidence_page("此證據沒有對應的 PDF 頁面")
         filename = str(item["document_id"])
         pages = [int(page) for page in (item.get("pages") or [item["page"]])]
-        images = []
-        for page in pages[:MAX_EVIDENCE_PAGE_IMAGES]:
-            try:
-                image = Image.open(io.BytesIO(
-                    documents.render_page_image(project_id, filename, page, str(item.get("text") or ""))
-                ))
-            except ProjectError:
-                continue
-            images.append((image, f"{filename} 第 {page} 頁"))
-        return images
+        index = max(0, min(int(index or 0), len(pages) - 1))
+        page = pages[index]
+        caption = f"{filename} 第 {page} 頁"
+        try:
+            image = Image.open(io.BytesIO(
+                documents.render_page_image(project_id, filename, page, str(item.get("text") or ""))
+            ))
+        except ProjectError as exc:
+            image = None
+            caption = f"{caption}：❌ {exc}"
+        multiple = len(pages) > 1
+        if multiple:
+            caption = f"{caption}（{index + 1} / {len(pages)}）"
+        return (
+            image,
+            gr.Button(visible=multiple, interactive=index > 0),
+            caption,
+            gr.Button(visible=multiple, interactive=index < len(pages) - 1),
+            index,
+        )
 
     def evidence_view(project_id: str | None, evidence_id: str | None, values: list[dict[str, object]]):
-        return evidence_detail(evidence_id, values), evidence_pages(project_id, evidence_id, values)
+        return evidence_detail(evidence_id, values), *evidence_page_view(project_id, evidence_id, values)
 
     def evidence_detail(evidence_id: str | None, values: list[dict[str, object]]) -> str:
         for item in values or []:
@@ -219,37 +261,56 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         return ""
 
     def project_view(project_id: str | None):
-        empty = (
-            "", "", [], gr.Dropdown(choices=[]), "", [], "",
-            gr.Button(interactive=False), gr.Button(interactive=False), [],
-        )
+        # 依序對應 project_outputs 中 project_header 之後的元件
+        def view(header: str, status: str, enabled: bool):
+            return (
+                header, status, "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "",
+                gr.Button(interactive=enabled), gr.Button(interactive=enabled),
+            )
+
         if not project_id:
             if not portal.choices():
-                return (
-                    "### 目前沒有可查詢的專案", "請管理者確認至少一個專案已完成建圖並啟用。", "", [],
-                    gr.Dropdown(choices=[]), "", [], "", gr.Button(interactive=False), gr.Button(interactive=False), [],
-                )
-            return ("### 尚未選擇車型／專案", *empty)
+                return view("### 目前沒有可查詢的專案", "請管理者確認至少一個專案已完成建圖並啟用。", False)
+            return view("### 尚未選擇車型／專案", "", False)
         try:
             project = portal.selected_project(project_id)
         except ProjectError as exc:
-            return (
-                "### 專案無法使用", f"❌ {exc}", "", [], gr.Dropdown(choices=[]), "", [], "",
-                gr.Button(interactive=False), gr.Button(interactive=False), [],
-            )
-        return (project_header_text(project), *empty[:-3], gr.Button(interactive=True), gr.Button(interactive=True), [])
+            return view("### 專案無法使用", f"❌ {exc}", False)
+        return view(project_header_text(project), "", True)
 
-    def ask(project_id: str | None, question: str, bypass_cache: bool = False):
-        empty = ("", [], gr.Dropdown(choices=[]), "", [], [], "")
+    def ask(project_id: str | None, question: str, bypass_cache: bool = False, progress=gr.Progress()):
+        empty = ("", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "")
         yield ("⏳ 正在查詢維修手冊，完成後將顯示回答與 Evidence…", *empty)
         if not project_id:
             yield ("❌ 請先選擇車型／專案", *empty)
             return
-        try:
-            result = portal.ask(project_id, question, bypass_cache)
-        except ProjectError as exc:
-            yield (f"❌ {exc}", *empty)
+        # 查詢本身沒有階段回報，比照後台問答測試：背景執行緒查詢，依經過時間推估進度（上限 95%）
+        outcome: dict[str, object] = {}
+
+        def run_query() -> None:
+            try:
+                outcome["result"] = portal.ask(project_id, question, bypass_cache)
+            except Exception as exc:  # noqa: BLE001 - 交回主執行緒處理
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=run_query, daemon=True)
+        started = time.monotonic()
+        worker.start()
+        while worker.is_alive():
+            elapsed = time.monotonic() - started
+            progress(
+                min(0.95, 1 - math.exp(-elapsed / 30)),
+                desc=f"⏳ 查詢維修手冊並生成回答中…已經過 {elapsed:.0f} 秒",
+            )
+            worker.join(timeout=0.5)
+        progress(1.0, desc="完成")
+        error = outcome.get("error")
+        if isinstance(error, ProjectError):
+            yield (f"❌ {error}", *empty)
             return
+        if error is not None:
+            raise error
+        result = outcome["result"]
         if result.status != "COMPLETED":
             yield (f"❌ 查詢失敗：{result.error}", *empty)
             return
@@ -263,7 +324,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             choices=[item.evidence_id for item in result.evidence],
             value=selected,
         )
-        detail, pages = evidence_view(project_id, selected, values) if selected else ("", [])
+        detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
         with gr.Group():
             summary = (
@@ -279,7 +340,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             rows,
             selector,
             detail,
-            pages,
+            *page_view,
             values,
             result.query_id,
         )
@@ -378,14 +439,17 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                     label="回答採用的 Evidence",
                 )
                 evidence_selector = gr.Dropdown(label="查看證據全文")
-            with gr.Row():
-                evidence_markdown = gr.Markdown(
-                    container=True, max_height=640, elem_classes="collapse-when-empty",
-                )
-                evidence_gallery = gr.Gallery(
-                    label="原文 PDF 頁面", columns=1, height="auto", object_fit="contain",
-                    elem_id="portal-evidence-pages",
-                )
+            with gr.Row(equal_height=True, elem_id="portal-evidence-pane"):
+                evidence_markdown = gr.Markdown(container=True, elem_id="portal-evidence-text")
+                with gr.Column():
+                    evidence_page = gr.Image(
+                        label="原文 PDF 頁面", type="pil", interactive=False, elem_id="portal-evidence-page",
+                    )
+                    with gr.Row(elem_id="portal-evidence-pager", elem_classes="button-row"):
+                        evidence_page_prev = gr.Button("◀ 上一頁", visible=False, elem_classes="rounded-button")
+                        evidence_page_indicator = gr.Markdown(elem_id="portal-evidence-page-indicator")
+                        evidence_page_next = gr.Button("下一頁 ▶", visible=False, elem_classes="rounded-button")
+                    evidence_page_index = gr.State(0)
 
         with gr.Accordion("案例紀錄", open=False, elem_classes=["bold-title"]):
             with gr.Group():
@@ -398,6 +462,9 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 cases_json = gr.File(label="案例 JSON")
                 cases_csv = gr.File(label="案例 CSV")
 
+        page_outputs = [
+            evidence_page, evidence_page_prev, evidence_page_indicator, evidence_page_next, evidence_page_index,
+        ]
         project_outputs = [
             project_header,
             status,
@@ -405,14 +472,14 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             evidence_table,
             evidence_selector,
             evidence_markdown,
+            *page_outputs,
             evidence_state,
             query_id_state,
             ask_button,
             regenerate_button,
-            evidence_gallery,
         ]
         answer_outputs = [
-            status, answer, evidence_table, evidence_selector, evidence_markdown, evidence_gallery,
+            status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
             evidence_state, query_id_state,
         ]
         refresh_button.click(
@@ -429,19 +496,30 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
         ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
         regenerate_button.click(
-            lambda project_id, prompt: ask(project_id, prompt, True),
+            lambda project_id, prompt, progress=gr.Progress(): (yield from ask(project_id, prompt, True, progress)),
             inputs=[project_selector, question],
             outputs=answer_outputs,
         )
         evidence_selector.input(
             evidence_view,
             inputs=[project_selector, evidence_selector, evidence_state],
-            outputs=[evidence_markdown, evidence_gallery],
+            outputs=[evidence_markdown, *page_outputs],
+        )
+        page_inputs = [project_selector, evidence_selector, evidence_state, evidence_page_index]
+        evidence_page_prev.click(
+            lambda project_id, evidence_id, values, index: evidence_page_view(project_id, evidence_id, values, index - 1),
+            inputs=page_inputs,
+            outputs=page_outputs,
+        )
+        evidence_page_next.click(
+            lambda project_id, evidence_id, values, index: evidence_page_view(project_id, evidence_id, values, index + 1),
+            inputs=page_inputs,
+            outputs=page_outputs,
         )
         clear_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", [], [], "", ""),
+            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", ""),
             outputs=[
-                question, status, answer, evidence_table, evidence_selector, evidence_markdown, evidence_gallery,
+                question, status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
                 evidence_state, query_id_state, case_note,
             ],
         )
