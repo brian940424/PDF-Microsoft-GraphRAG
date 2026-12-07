@@ -39,7 +39,8 @@ from .connections import (
     judge_model_label,
     parse_judge_models,
 )
-from .dashboard3d import dashboard_iframe
+# [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+# from .dashboard3d import dashboard_iframe
 from .documents import (
     MARGIN_OPTION_NAMES as PROCESSING_MARGIN_OPTIONS,
     DocumentInfo,
@@ -82,11 +83,12 @@ from .retrieval_experiments import (
 from .source_sampling import SourceSample, SourceSamplingService
 from .vision import DEFAULT_VISION_SCOPE, SCOPE_ALL, SCOPE_DIAGRAMS, SCOPE_FIGURES, SCOPE_TABLES, VISION_REASONING_EFFORT_OPTIONS, VisionSettings
 
-# 開啟專案後、切到 3D 儀表板分頁前顯示；切換分頁時才產生儀表板
-DASHBOARD_PENDING_HTML = (
-    '<div style="padding:48px 24px;text-align:center;border:1px dashed #c9d4ea;background:#f4f6fb;'
-    'border-radius:16px;color:#6b7280">⏳ 正在載入 3D 儀表板…</div>'
-)
+# [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+# # 開啟專案後、切到 3D 儀表板分頁前顯示；切換分頁時才產生儀表板
+# DASHBOARD_PENDING_HTML = (
+#     '<div style="padding:48px 24px;text-align:center;border:1px dashed #c9d4ea;background:#f4f6fb;'
+#     'border-radius:16px;color:#6b7280">⏳ 正在載入 3D 儀表板…</div>'
+# )
 
 
 NEW_PROJECT_OPTION = "__new_project__"
@@ -1094,17 +1096,18 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         unlocked = workspace_lock_reason(project_id) is None
         return (
             active_project_label(project_id),
-            *(gr.Tab(interactive=unlocked) for _ in range(5)),
+            # [停用] 3D 儀表板分頁移除後剩 4 個工作分頁
+            *(gr.Tab(interactive=unlocked) for _ in range(4)),
         )
 
-    def render_dashboard(project_id: str | None) -> str:
-        if not project_id:
-            return dashboard_iframe(None, None)
-        try:
-            return dashboard_iframe(store.get(project_id), store.path_for(project_id))
-        except ProjectError as exc:
-            return f"<p>❌ {html.escape(str(exc))}</p>"
-
+    # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+    # def render_dashboard(project_id: str | None) -> str:
+    #     if not project_id:
+    #         return dashboard_iframe(None, None)
+    #     try:
+    #         return dashboard_iframe(store.get(project_id), store.path_for(project_id))
+    #     except ProjectError as exc:
+    #         return f"<p>❌ {html.escape(str(exc))}</p>"
     def open_project(project_id: str | None):
         project_id = selected_project_id(project_id)
         if not project_id:
@@ -5579,28 +5582,28 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 experiment_export_button = gr.Button("匯出兩種實驗結果 JSON")
                 experiment_export_status = gr.Markdown()
 
-        with gr.Tab("5 3D 儀表板", interactive=False) as dashboard_tab:
-            dashboard_view = gr.HTML(dashboard_iframe(None, None))
-            dashboard_loaded_project = gr.State(None)
-            dashboard_refresh_button = gr.Button("重新載入儀表板", elem_classes=["rounded-button"])
-            gr.Markdown(
-                "### 地圖說明\n"
-                "**地圖上對應的元素**\n"
-                "* **社群**：白色分區，左上角有標籤，點標籤就能選取。分區在畫面上太小時，標籤會自動隱藏，避免拉遠時疊在一起。\n"
-                "* **實體**：分區地塊上的小建築。高度代表連結度、占地代表出現次數、顏色代表類型。\n"
-                "* **未歸入社群的實體**：集中在「邊境」分區。\n"
-                "* **關係**：屋頂之間的藍色弧線和流動的光點。選取實體時，相關弧線和鄰近地塊會亮起來，上方插一根藍色圖釘。\n"
-                "* **最近問答**：沿著道路繞行的卡車，貨櫃色帶代表檢索方法。點卡車可以看那筆問答，例如它的耗時。\n"
-                "  \n"
-                "**畫面周圍的區塊**\n"
-                "* **導覽列**：可搜尋實體和社群，按 `/` 可以直接聚焦搜尋框；旁邊顯示專案名稱和建圖耗時。\n"
-                "* **KPI 卡**：實體、關係、社群、問答四張。\n"
-                "* **地圖控制**：放大、縮小、左右旋轉 45°、回到全景。\n"
-                "* **右側詳細卡**：沒選取時顯示總覽，選取後顯示該實體、社群或問答的細節。\n"
-                "* **右下分頁**：社群清單、類型篩選、問答紀錄。\n"
-                "* **左下「建圖流程」**：文件頁 → Chunk → 實體 → 關係 → 社群，各階段的數量，旁邊可以翻閱最近問答。\n"
-            )
-
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # with gr.Tab("5 3D 儀表板", interactive=False) as dashboard_tab:
+        #     dashboard_view = gr.HTML(dashboard_iframe(None, None))
+        #     dashboard_loaded_project = gr.State(None)
+        #     dashboard_refresh_button = gr.Button("重新載入儀表板", elem_classes=["rounded-button"])
+        #     gr.Markdown(
+        #         "### 地圖說明\n"
+        #         "**地圖上對應的元素**\n"
+        #         "* **社群**：白色分區，左上角有標籤，點標籤就能選取。分區在畫面上太小時，標籤會自動隱藏，避免拉遠時疊在一起。\n"
+        #         "* **實體**：分區地塊上的小建築。高度代表連結度、占地代表出現次數、顏色代表類型。\n"
+        #         "* **未歸入社群的實體**：集中在「邊境」分區。\n"
+        #         "* **關係**：屋頂之間的藍色弧線和流動的光點。選取實體時，相關弧線和鄰近地塊會亮起來，上方插一根藍色圖釘。\n"
+        #         "* **最近問答**：沿著道路繞行的卡車，貨櫃色帶代表檢索方法。點卡車可以看那筆問答，例如它的耗時。\n"
+        #         "  \n"
+        #         "**畫面周圍的區塊**\n"
+        #         "* **導覽列**：可搜尋實體和社群，按 `/` 可以直接聚焦搜尋框；旁邊顯示專案名稱和建圖耗時。\n"
+        #         "* **KPI 卡**：實體、關係、社群、問答四張。\n"
+        #         "* **地圖控制**：放大、縮小、左右旋轉 45°、回到全景。\n"
+        #         "* **右側詳細卡**：沒選取時顯示總覽，選取後顯示該實體、社群或問答的細節。\n"
+        #         "* **右下分頁**：社群清單、類型篩選、問答紀錄。\n"
+        #         "* **左下「建圖流程」**：文件頁 → Chunk → 實體 → 關係 → 社群，各階段的數量，旁邊可以翻閱最近問答。\n"
+        #     )
         with gr.Tab("自動評測（已整合）", visible=False):
             gr.Markdown(
                 "## 答案正確性自動評測\n"
@@ -5733,7 +5736,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             generated_evidence = gr.JSON(label="引用來源與 Gold Evidence")
             generated_question_export = gr.File(label="Question Set JSON")
 
-        workspace_lock_outputs = [active_project_banner, documents_tab, query_tab, autoqa_tab, experiment_tab, dashboard_tab]
+        # [停用] 3D 儀表板分頁（dashboard_tab）已移除
+        workspace_lock_outputs = [active_project_banner, documents_tab, query_tab, autoqa_tab, experiment_tab]
         refresh_button.click(
             refresh_project_views,
             inputs=[selected_project, active_project_id],
@@ -6733,20 +6737,21 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[autoqa_judge_model, autoqa_judge_selection_status],
             show_progress="hidden",
         )
-        # 3D 儀表板的 HTML 可達數十 MB，開啟專案時不產生；切到「5 3D 儀表板」分頁才載入，
-        # 同一專案已載入過就不重複產生
-        active_project_id.change(
-            lambda project_id: (dashboard_iframe(None, None) if not project_id else DASHBOARD_PENDING_HTML, None),
-            inputs=active_project_id,
-            outputs=[dashboard_view, dashboard_loaded_project],
-            show_progress="hidden",
-        )
-        dashboard_tab.select(
-            lambda project_id, loaded: (gr.update(), loaded) if project_id and project_id == loaded
-            else (render_dashboard(project_id), project_id),
-            inputs=[active_project_id, dashboard_loaded_project],
-            outputs=[dashboard_view, dashboard_loaded_project],
-        )
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # # 3D 儀表板的 HTML 可達數十 MB，開啟專案時不產生；切到「5 3D 儀表板」分頁才載入，
+        # # 同一專案已載入過就不重複產生
+        # active_project_id.change(
+        #     lambda project_id: (dashboard_iframe(None, None) if not project_id else DASHBOARD_PENDING_HTML, None),
+        #     inputs=active_project_id,
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        #     show_progress="hidden",
+        # )
+        # dashboard_tab.select(
+        #     lambda project_id, loaded: (gr.update(), loaded) if project_id and project_id == loaded
+        #     else (render_dashboard(project_id), project_id),
+        #     inputs=[active_project_id, dashboard_loaded_project],
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        # )
         running_job_outputs = [
             preprocess_button, preprocess_stop_button,
             index_button, index_stop_button,
@@ -6772,11 +6777,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         # generate section is also re-checked whenever running jobs are re-checked.
         for trigger in (active_project_id.change, running_jobs_timer.tick):
             trigger(**autoqa_section_views, concurrency_limit=None)
-        dashboard_refresh_button.click(
-            lambda project_id: (render_dashboard(project_id), project_id),
-            inputs=active_project_id,
-            outputs=[dashboard_view, dashboard_loaded_project],
-        )
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # dashboard_refresh_button.click(
+        #     lambda project_id: (render_dashboard(project_id), project_id),
+        #     inputs=active_project_id,
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        # )
     return demo
 
 
