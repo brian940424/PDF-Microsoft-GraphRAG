@@ -208,10 +208,17 @@ def analyze_page(image_base64: str, page_number: int, language: str | None, sett
         payload["temperature"] = 0
     response = _post_json(f"{settings.api_base_url.rstrip('/')}/chat/completions", payload, settings.api_key)
     try:
-        content = response["choices"][0]["message"]["content"]
+        choice = response["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ValueError("Vision API 回傳缺少 choices/message/content") from exc
-    result = extract_json_object(content) if isinstance(content, str) else None
+    # A cut-off reply is invalid JSON; name the cause instead of a parse error.
+    finish_reason = choice.get("finish_reason")
+    if finish_reason == "content_filter":
+        raise ValueError("Vision 模型輸出被內容過濾器截斷（finish_reason=content_filter）")
+    if finish_reason == "length":
+        raise ValueError("Vision 模型輸出超過長度上限而被截斷（finish_reason=length）")
+    result = extract_json_object(content, required_key="content") if isinstance(content, str) else None
     if result is None:
         raise ValueError("Vision 模型回傳的不是有效 JSON")
     usage = response.get("usage")

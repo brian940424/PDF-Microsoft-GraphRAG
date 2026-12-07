@@ -100,10 +100,13 @@ def chat_completion_api_params(max_tokens: int, reasoning_effort: str | None) ->
     return {"reasoning_effort": reasoning_effort}
 
 
-def extract_json_object(text: str) -> dict[str, object] | None:
+def extract_json_object(text: str, required_key: str | None = None) -> dict[str, object] | None:
     """Parse a JSON object, falling back to the first object embedded in plain text.
 
     Models without JSON mode may wrap the verdict in prose or Markdown code fences.
+    With ``required_key``, the fallback only accepts an object holding that key:
+    when a reply is cut off mid-object, the first object that still parses is a
+    nested item of the truncated one, which must not pass for the whole reply.
     """
     try:
         value = json.loads(text)
@@ -118,7 +121,7 @@ def extract_json_object(text: str) -> dict[str, object] | None:
             value, _end = decoder.raw_decode(text, start)
         except json.JSONDecodeError:
             value = None
-        if isinstance(value, dict):
+        if isinstance(value, dict) and (required_key is None or required_key in value):
             return value
         start = text.find("{", start + 1)
     return None

@@ -408,6 +408,10 @@ class ConnectionSettingsTests(unittest.TestCase):
     def test_json_replies_are_recovered_from_fenced_text(self) -> None:
         self.assertEqual(extract_json_object('```json\n{"a": 1}\n```'), {"a": 1})
         self.assertIsNone(extract_json_object("no json"))
+        truncated = '{"items": [{"a": 1}, {"a": "cut'
+        self.assertEqual(extract_json_object(truncated), {"a": 1})
+        self.assertIsNone(extract_json_object(truncated, required_key="items"))
+        self.assertEqual(extract_json_object('x {"items": []} y', required_key="items"), {"items": []})
 
 
 if __name__ == "__main__":

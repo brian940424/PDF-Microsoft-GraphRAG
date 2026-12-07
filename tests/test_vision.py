@@ -338,6 +338,29 @@ class AnalyzePageTests(unittest.TestCase):
                 analyze_page("aW1n", 1, None, self.settings)
 
 
+    def _respond(self, choice: dict) -> str:
+        response = {"choices": [choice]}
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+            with self.assertRaises(ValueError) as caught:
+                analyze_page("aW1n", 1, None, self.settings)
+        return str(caught.exception)
+
+    def test_content_filter_truncation_is_reported(self) -> None:
+        truncated = '{"page_number": 1, "content": [{"type": "text", "data": "ok"}, {"type": "text", "data": "cut'
+        message = self._respond({"message": {"content": truncated}, "finish_reason": "content_filter"})
+        self.assertIn("內容過濾器", message)
+
+    def test_length_truncation_is_reported(self) -> None:
+        message = self._respond({"message": {"content": '{"content": [{"type": "te'}, "finish_reason": "length"})
+        self.assertIn("長度上限", message)
+
+    def test_truncated_reply_is_not_mistaken_for_its_first_item(self) -> None:
+        truncated = '{"page_number": 1, "content": [{"type": "text", "data": "ok"}, {"type": "text", "data": "cut'
+        message = self._respond({"message": {"content": truncated}, "finish_reason": "stop"})
+        self.assertEqual(message, "Vision 模型回傳的不是有效 JSON")
+
+
 class HelperTests(unittest.TestCase):
     def test_detect_document_language(self) -> None:
         self.assertEqual(detect_document_language(["這個車門開關的說明" * 3]), "Traditional Chinese")
