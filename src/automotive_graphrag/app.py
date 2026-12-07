@@ -159,9 +159,6 @@ PROCESSING_COLUMNS = [
     "PDF", "總頁數", "忽略 Header (%)", "忽略 Footer (%)", "忽略左側 (%)", "忽略右側 (%)", "起始頁索引", "結束頁索引",
 ]
 VISION_DISABLED = "__vision_disabled__"
-# Page-review reruns use the preprocessing Vision model unless another one is picked,
-# e.g. when the preprocessing model's content filter cuts a page off.
-REVIEW_VISION_FOLLOW = "__follow_preprocess__"
 REVIEW_FILTERS = ["全部", "未檢查", "已修改", "Vision", "文字層", "Vision 失敗", "空白／錯誤"]
 # Lines of removed text listed under a page in the page review.
 REVIEW_REMOVED_LINES_SHOWN = 12
@@ -906,20 +903,6 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         choices = vision_model_choices()
         available = {model for _label, model in choices}
         return gr.update(choices=choices, value=value if value in available else default_vision_model())
-
-    def review_vision_model_choices() -> list[tuple[str, str]]:
-        return [("同前處理設定", REVIEW_VISION_FOLLOW), *((model, model) for model in chat_model_choices())]
-
-    def review_vision_model_update(value: str | None = None):
-        available = {model for _label, model in review_vision_model_choices()}
-        return gr.update(
-            choices=review_vision_model_choices(),
-            value=value if value in available else REVIEW_VISION_FOLLOW,
-        )
-
-    def rerun_vision_model(preprocess_model: str | None, rerun_model: str | None) -> str | None:
-        """The model for a page-review rerun: the picked one, else the preprocessing model."""
-        return preprocess_model if rerun_model in (None, "", REVIEW_VISION_FOLLOW) else rerun_model
 
     def save_connection(
         api_base_url: str, api_key: str, chat_model: str, embedding_model: str,
@@ -4069,16 +4052,14 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 ),
             ),
             gr.update(interactive=not locked), gr.update(interactive=not locked), gr.update(interactive=not locked),
-            gr.update(interactive=not locked),
         )
 
     def review_extract(
         project_id: str | None, filename: str | None, page: object, use_vision: bool,
         vision_model: str | None = None, vision_scope: str | None = None,
-        reasoning_effort: str = "none", rerun_model: str | None = None,
+        reasoning_effort: str = "none",
     ):
         """Extract the page again into the editor without saving it."""
-        vision_model = rerun_vision_model(vision_model, rerun_model)
         if not project_id or not filename or page in (None, ""):
             return gr.skip(), "❌ 請先選擇 PDF 與頁面"
         if not is_preprocessed(project_id, filename):
@@ -4090,13 +4071,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             text = documents.extract_page_text(project_id, filename, int(page), vision)
         except Exception as exc:
             return gr.skip(), f"❌ {exc}"
-        source = f"Vision（{vision.model}）" if vision is not None else "文字層"
+        source = "Vision" if use_vision else "文字層"
         return text, f"⏳ 已以{source}重新解析第 {int(page)} 頁，**尚未儲存**；確認後請按「儲存並標示已檢查」"
 
     def review_retry_vision(
         project_id: str | None, filename: str | None, review_filter: str | None, page: object,
         option_rows: object | None, vision_model: str | None, vision_scope: str | None,
-        reasoning_effort: str = "none", rerun_model: str | None = None, job: Job | None = None,
+        reasoning_effort: str = "none", job: Job | None = None,
     ):
         """Transcribe the PDF's Vision-failed pages again and save the recovered ones.
 
@@ -4108,7 +4089,6 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         def fail(message: str):
             return message, gr.skip(), gr.skip(), *skip_review
 
-        vision_model = rerun_vision_model(vision_model, rerun_model)
         if not project_id or not filename:
             yield fail("❌ 請先選擇 PDF")
             return
@@ -4141,8 +4121,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 error_holder.append(exc)
 
         worker = start_worker(job, worker_task)
-        progress = task_progress_markup(0, "重跑 Vision 中", f"{filename}｜{vision.model}｜準備頁面…")
-        yield f"⏳ 以 {vision.model} 重跑 Vision 失敗頁中…", progress, gr.update(visible=False), *skip_review
+        progress = task_progress_markup(0, "重跑 Vision 中", f"{filename}｜準備頁面…")
+        yield "⏳ 重跑 Vision 失敗頁中…", progress, gr.update(visible=False), *skip_review
         while worker.is_alive() or not updates.empty():
             try:
                 done, total, name = updates.get(timeout=0.25)
@@ -4860,12 +4840,6 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                             # No minimum: Gradio's front end sends an empty Number as 0, which a minimum of 1 rejects
                             # before any handler runs. The handlers check the page against the PDF's pages.
                             review_page = gr.Number(label="頁碼（從 1 起算，按 Enter 跳頁）", precision=0)
-                    review_vision_model = gr.Dropdown(
-                        choices=review_vision_model_choices(), value=REVIEW_VISION_FOLLOW,
-                        label="重跑 Vision 使用的模型",
-                        info="「重跑 Vision（本頁）」與「重跑 Vision 失敗頁」使用；預設同前處理設定。"
-                        "頁面被某模型的內容過濾器截斷時，可改選其他廠商的模型。",
-                    )
                     with gr.Row():
                         review_previous = gr.Button("◀ 上一頁")
                         review_vision_button = gr.Button("重跑 Vision（本頁）")
@@ -5956,7 +5930,6 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 review_locked, reprocess_button, preprocess_button,
                 review_vision_button, review_retry_vision_button, review_text_layer_button, review_revert_button,
                 review_save_next_button, review_text, vision_model, vision_reasoning_effort, vision_scope,
-                review_vision_model,
             ],
             show_progress="hidden",
         )
@@ -6041,18 +6014,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             document_view_keeping_options, inputs=document_project, outputs=document_view_outputs
         )
         review_vision_button.click(
-            lambda project_id, filename, page, model, scope, effort, rerun_model: review_extract(
-                project_id, filename, page, True, model, scope, effort, rerun_model,
-            ),
-            inputs=[
-                document_project, review_document, review_page, vision_model, vision_scope, vision_reasoning_effort,
-                review_vision_model,
-            ],
+            lambda project_id, filename, page, model, scope, effort: review_extract(project_id, filename, page, True, model, scope, effort),
+            inputs=[document_project, review_document, review_page, vision_model, vision_scope, vision_reasoning_effort],
             outputs=[review_text, review_status],
         )
         bind_job(
             "vision_retry", review_retry_vision_button, review_retry_vision_stop_button, review_retry_vision,
-            inputs=[*review_inputs, vision_model, vision_scope, vision_reasoning_effort, review_vision_model],
+            inputs=[*review_inputs, vision_model, vision_scope, vision_reasoning_effort],
             outputs=[review_status, preprocess_progress, review_screen, *review_outputs, review_filter],
         ).then(document_view_keeping_options, inputs=document_project, outputs=document_view_outputs)
         review_text_layer_button.click(
@@ -6652,18 +6620,15 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         )
         model_menu_inputs = [
             indexing_chat_model, query_chat_model, autoqa_generation_model, autoqa_answer_model,
-            vision_model, autoqa_judge_model, experiment_judge_model, review_vision_model,
+            vision_model, autoqa_judge_model, experiment_judge_model,
         ]
 
-        def refresh_model_menus(
-            indexing, query, generation, answer, vision, autoqa_judges, experiment_judges, review_vision,
-        ):
+        def refresh_model_menus(indexing, query, generation, answer, vision, autoqa_judges, experiment_judges):
             """Every model menu follows the saved list without a server restart."""
             return (
                 chat_model_update(indexing), chat_model_update(query), chat_model_update(generation),
                 chat_model_update(answer), vision_model_update(vision),
                 judge_model_update(autoqa_judges), judge_model_update(experiment_judges),
-                review_vision_model_update(review_vision),
             )
 
         save_connection_button.click(
@@ -6681,7 +6646,6 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             return (
                 chat_model_update(), chat_model_update(), chat_model_update(), chat_model_update(),
                 vision_model_update(), judge_model_update(autoqa_judge_model_state()[0]), judge_model_update(),
-                review_vision_model_update(),
             )
 
         def connection_form_views():

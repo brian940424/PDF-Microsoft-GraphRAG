@@ -251,20 +251,6 @@ class PageReviewUiTests(unittest.TestCase):
         (message, *_), = list(retry("L33-SM3E", None, "全部", 1, None, None, None))
         self.assertTrue(message.startswith("❌"))
 
-    def test_retry_vision_uses_the_rerun_model_picked_in_the_review(self) -> None:
-        retry = self.functions["review_retry_vision"]
-        # Following the preprocessing settings, a disabled Vision model is refused.
-        (message, *_), = list(retry(
-            "L33-SM3E", "A.pdf", "全部", 1, None, "__vision_disabled__", None, "none", "__follow_preprocess__",
-        ))
-        self.assertIn("選擇 Vision 模型", message)
-        # A picked rerun model replaces it: the request now gets as far as checking that model.
-        (message, *_), = list(retry(
-            "L33-SM3E", "A.pdf", "全部", 1, None, "__vision_disabled__", None, "none", "other-vision-model",
-        ))
-        self.assertTrue(message.startswith("❌"))
-        self.assertNotIn("選擇 Vision 模型", message)
-
     def test_options_table_rows_choose_the_reviewed_pdf(self) -> None:
         write_pdf(ProjectStore(self.root).path_for("L33-SM3E") / "source" / "B.pdf", ["乙頁", "乙二"])
         rows = [["A.pdf", 3, 0, 0, 0, 0, 0, 2], ["B.pdf", 2, 0, 0, 0, 0, 0, 1]]
@@ -381,7 +367,7 @@ class PageReviewUiTests(unittest.TestCase):
         self.assertIsInstance(targets, type(gr.skip()))
 
         # 重新前處理 restores the preprocessing interface.
-        locked, reprocess, preprocess, *_rest, save_next, text, _, _, _, _ = mode("L33-SM3E", True)
+        locked, reprocess, preprocess, *_rest, save_next, text, _, _, _ = mode("L33-SM3E", True)
         self.assertFalse(locked)
         self.assertFalse(reprocess["visible"])
         self.assertEqual(preprocess["elem_classes"], [])
