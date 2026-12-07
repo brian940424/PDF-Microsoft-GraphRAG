@@ -20,30 +20,12 @@ from .ui_styles import BASE_CSS
 EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
 
 PORTAL_CSS = BASE_CSS + """
-/* 內容隨螢幕寬度伸縮，寬螢幕上最多 1280px 並置中；
-   必須指定 width，否則在 flex 外層下 margin:auto 會讓容器縮成內容寬度 */
-.gradio-container {
-    width: 100% !important;
-    max-width: 1280px !important;
-    margin: 0 auto !important;
-}
-/* 重新整理按鈕維持一般按鈕高度，與下拉選單的輸入框底部對齊，不被撐成整塊 */
-#portal-project-row {
-    align-items: flex-end;
-}
-#portal-project-row > button {
-    align-self: flex-end;
-    margin-bottom: var(--block-padding);
-}
-/* 按鈕文字不換行 */
-.button-row button {
-    white-space: nowrap;
-}
-/* 專案資訊列與上方選單保持距離 */
+/* 專案資訊與上下元件保持距離 */
 #portal-project-header {
-    padding: var(--spacing-sm) var(--block-padding) 0;
+    background: var(--block-background-fill);
+    padding: var(--spacing-lg) var(--block-padding);
 }
-/* 問題與回答兩欄等高：回答框撐滿右欄，過長時在框內捲動 */
+/* 問答區兩欄等高：回答框撐滿右欄，過長時在框內捲動 */
 #portal-answer {
     flex: 1 1 auto;
 }
@@ -51,21 +33,6 @@ PORTAL_CSS = BASE_CSS + """
 #portal-answer .md:empty::before {
     content: "送出問題後，回答會顯示在這裡。";
     color: var(--body-text-color-subdued);
-}
-/* 手機等窄螢幕縮小外距，讓內容多一點寬度 */
-@media (max-width: 640px) {
-    .gradio-container {
-        padding-left: var(--spacing-md) !important;
-        padding-right: var(--spacing-md) !important;
-    }
-    /* 按鈕換行後一律撐滿整列，避免寬窄不一 */
-    #portal-project-row > button,
-    .button-row button {
-        flex: 1 1 100% !important;
-    }
-    #portal-project-row > button {
-        margin-bottom: 0;
-    }
 }
 """
 
@@ -250,25 +217,21 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         evidence_state = gr.State([])
         query_id_state = gr.State("")
 
-        with gr.Accordion("① 選擇車型", open=True, elem_classes=["static-section", "bold-title"]):
-            with gr.Row(elem_id="portal-project-row"):
+        with gr.Accordion("選擇車型", open=True, elem_classes=["static-section", "bold-title"]):
+            with gr.Group():
                 project_selector = gr.Dropdown(
                     choices=available_projects,
                     label="車型／專案",
                     allow_custom_value=True,
                     value=initial_project_id,
-                    scale=4,
-                    min_width=240,
                 )
-                refresh_button = gr.Button(
-                    "重新整理可用專案", scale=0, min_width=160, elem_classes="rounded-button",
-                )
-            project_header = gr.Markdown(initial_header, elem_id="portal-project-header")
+                project_header = gr.Markdown(initial_header, elem_id="portal-project-header")
+                with gr.Row(elem_classes="button-row"):
+                    refresh_button = gr.Button("重新整理可用專案", elem_classes="rounded-button")
 
-        with gr.Accordion("② 維修問答", open=True, elem_classes=["static-section", "bold-title"]):
+        with gr.Accordion("維修問答", open=True, elem_classes=["static-section", "bold-title"]):
             with gr.Row(equal_height=True):
-                # 兩欄各至少 360px；螢幕放不下兩欄時自動改成上下排
-                with gr.Column(min_width=360):
+                with gr.Column():
                     with gr.Group():
                         question = gr.Textbox(
                             label="維修問題",
@@ -278,15 +241,15 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                         with gr.Row(elem_classes="button-row"):
                             ask_button = gr.Button(
                                 "送出問題", variant="primary", interactive=bool(initial_project_id),
-                                min_width=120, elem_classes="rounded-button",
+                                elem_classes="rounded-button",
                             )
                             regenerate_button = gr.Button(
                                 "重新生成（略過快取）", interactive=bool(initial_project_id),
-                                min_width=200, elem_classes="rounded-button",
+                                elem_classes="rounded-button",
                             )
-                            clear_button = gr.Button("清除", scale=0, min_width=80, elem_classes="rounded-button")
+                            clear_button = gr.Button("清除", elem_classes="rounded-button")
                     status = gr.Markdown(elem_classes="collapse-when-empty")
-                with gr.Column(min_width=360):
+                with gr.Column():
                     answer = gr.Markdown(
                         label="系統回答",
                         show_label=True,
@@ -298,7 +261,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                         elem_id="portal-answer",
                     )
 
-        with gr.Accordion("③ 回答依據的手冊證據", open=True, elem_classes=["bold-title"]):
+        with gr.Accordion("回答依據的手冊證據", open=True, elem_classes=["bold-title"]):
             with gr.Group():
                 evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
@@ -311,7 +274,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 container=True, padding=True, max_height=480, elem_classes="collapse-when-empty",
             )
 
-        with gr.Accordion("④ 案例紀錄", open=False, elem_classes=["bold-title"]):
+        with gr.Accordion("案例紀錄", open=False, elem_classes=["bold-title"]):
             with gr.Group():
                 case_note = gr.Textbox(label="案例備註", lines=2, placeholder="記錄車輛狀況、處置結果等，方便日後查找")
                 with gr.Row(elem_classes="button-row"):
