@@ -42,7 +42,7 @@
 - 在「3 自動問答測試」分開生成題目、回答及評測，並可人工修正結果。
 - 以 LLM Judge 比較系統回答和標準答案，並提供評判理由。
 - 在「4 檢索實驗」比較多個檢索實驗組，保存設定及結果，匯出精簡摘要和逐題 JSON。
-- 在「5 3D 儀表板」以明亮等角積木風格的 3D 地圖瀏覽知識圖譜：社群為分區、實體為建築、最近問答為道路上的卡車，並顯示 KPI、建圖流程與社群／類型／問答清單。
+- 「5 3D 儀表板」已停用（程式碼以註解保留，見改善計畫 F-80）。
 
 目前允許的模型：
 
@@ -200,6 +200,9 @@ CF_ACCESS_CLIENT_SECRET=your-cloudflare-access-client-secret
 | `GRAPHRAG_QUERY_CACHE_MAX_BYTES` | `524288000`（500 MiB） | 每專案 exact 與 semantic entries 共用的容量上限；超限時淘汰較舊／較少使用的項目。 |
 | `GRAPHRAG_ENABLE_INDEX_CACHE` | `true` | 程序內 GraphRAG 索引快取開關；與回答快取分開控制。 |
 | `GRAPHRAG_MAX_LOADED_PROJECTS` | 管理後台 `1`；一般入口 `2` | 每個服務程序可常駐 RAM 的索引專案數。 |
+| `GRAPHRAG_QUERY_WORKER_POOL` | `true` | 帶停止／逾時功能的查詢（如批次回答）重複使用常駐查詢子程序，省去每題約 4.5 秒的載入時間；設 `false` 改回每題啟動新子程序。 |
+| `GRAPHRAG_QUERY_WORKER_POOL_SIZE` | `4` | 查詢子程序池最多保留的閒置子程序數（SM3E 實測每個約 620 MB）。 |
+| `GRAPHRAG_QUERY_WORKER_IDLE_SECONDS` | `300` | 閒置查詢子程序超過此秒數即關閉。 |
 | `GRAPHRAG_ENABLE_SEMANTIC_QUERY_CACHE` | `false` | 語意快取全域 master switch。只有設為 `true`／`1`／`yes`／`on` 才允許 Shadow／Serving；打開它**不會**自動啟用所有專案。 |
 | `GRAPHRAG_SEMANTIC_QUERY_CACHE_THRESHOLD` | 無 | Serving 必填，校準後的 cosine 相似度門檻，範圍 `0 < threshold <= 1`。未設定或無效時 Serving 停用；不要使用未校準的猜測值。 |
 | `GRAPHRAG_SEMANTIC_QUERY_CACHE_MIN_MARGIN` | 無 | Serving 必填，最佳候選與次佳候選的校準分數差，範圍 `0 <= margin <= 1`。未設定或無效時 Serving 停用。 |
@@ -304,7 +307,7 @@ docker run --rm --name automotive-graphrag-portal --env-file .env -p 7860:7860 -
 
 ### 一般入口沒有任何可選專案
 
-只有狀態為 `INDEXED` 且已啟用一般使用者查詢的專案會顯示。請至管理後台確認建圖狀態與啟用選項。
+只有狀態為 `INDEXED` 且已啟用一般使用者查詢的專案會顯示。請至管理後台確認建圖狀態與啟用選項；管理後台專案清單的「啟用」欄即顯示一般入口實際能否查詢。修改文件或前處理後專案會變成 `STALE`，需重新建圖才會再出現。建圖完成後重新整理一般入口的網頁即可看到，不需重啟服務。
 
 ### 建圖失敗
 

@@ -50,6 +50,29 @@ def added_by_line(added_by: object) -> str:
     return f"來源：{ADDED_BY_LABELS.get(str(added_by), f'程式補入（{added_by}）')}  \n"
 
 
+def split_heading_path(text: str, section_path: str = "", section_id: str = "") -> tuple[str, str]:
+    """Separate the heading path that indexing puts on a text unit's first line from its body.
+
+    Returns ``("AV > WIRING DIAGRAM > ...", body)``, or ``("", text)`` when the text has no such line.
+    """
+    head, separator, body = text.partition("\n\n")
+    path = head.strip()
+    for label in ("> title：", "> title:", "title：", "title:"):
+        if path.startswith(label):
+            path = path[len(label):].strip()
+            break
+    if not separator or "\n" in path or " > " not in path:
+        return "", text
+    first = path.split(" > ", 1)[0].split(" [", 1)[0].strip().casefold()
+    roots = {
+        value.split(" > ", 1)[0].split(" [", 1)[0].strip().casefold()
+        for value in (section_path, section_id) if value
+    }
+    if roots and first not in roots:
+        return "", text
+    return path, body.lstrip("\n")
+
+
 def evidence_page_label(evidence: Evidence) -> str | None:
     """Format one or multiple original PDF pages for compact evidence tables."""
     pages = sorted(set(evidence.pages or ((evidence.page,) if evidence.page is not None else ())))

@@ -24,6 +24,7 @@ import pandas as pd
 import yaml
 
 from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
+from .query_worker_pool import QueryWorkerPool, WorkerDied, pool_enabled
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
@@ -167,8 +168,13 @@ class QueryService:
         reasoning_effort: str = "medium",
         stop_event: threading.Event | None = None,
         bypass_cache: bool = False,
+        on_answer_chunk: Callable[[str], None] | None = None,
     ) -> QueryResult:
-        """Answer one question; setting `stop_event` terminates the query worker and raises JobStopped."""
+        """Answer one question; setting `stop_event` terminates the query worker and raises JobStopped.
+
+        `on_answer_chunk` receives the answer piece by piece while it is generated, for a
+        Basic or Local search run in this process (no `stop_event`) and not served from cache.
+        """
         raise_if_stopped(stop_event)
         project = self.projects.get(project_id)
         project_path = self.projects.path_for(project_id)
@@ -342,7 +348,9 @@ class QueryService:
         retrieval_query = expand_manual_query(prompt)
         if retrieval_query != prompt:
             execution_metadata["expanded_retrieval_query"] = retrieval_query
-        def run_query(command: list[str]) -> subprocess.CompletedProcess[str] | QueryExecution:
+        def run_query(
+            command: list[str], on_chunk: Callable[[str], None] | None = None,
+        ) -> subprocess.CompletedProcess[str] | QueryExecution:
             if self._custom_runner:
                 raise_if_stopped(stop_event)
                 execution = self.runner(command)
@@ -353,6 +361,7 @@ class QueryService:
                     preloaded_dataframes=index_dataframes if index_preloaded else None,
                     index_cache_hit=index_hit if index_preloaded else None,
                     index_load_sec=index_load_seconds,
+                    on_answer_chunk=on_chunk,
                 )
             record_search_calls(command, execution)
             return execution
@@ -468,7 +477,8 @@ class QueryService:
             execution_metadata["requested_method"] = requested_method
             llm_calls[:0] = execution_metadata.pop("planner_llm_calls", [])
         else:
-            result = run_query(query_command(normalized_method, retrieval_query, rewrite=True))
+            # Only a direct search streams: Auto may reject an attempt and Agentic re-aligns citations.
+            result = run_query(query_command(normalized_method, retrieval_query, rewrite=True), on_answer_chunk)
         execution_metadata.update(usage_metadata(llm_calls))
         execution_metadata.update(semantic_stats)
         execution_metadata.setdefault("semantic_cache_hit", False)
@@ -658,6 +668,7 @@ class QueryService:
         preloaded_dataframes: dict[str, object] | None = None,
         index_cache_hit: bool | None = None,
         index_load_sec: float | None = None,
+        on_answer_chunk: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str] | QueryExecution:
         method = command[command.index("--method") + 1]
         root = Path(command[command.index("--root") + 1])
@@ -714,7 +725,10 @@ class QueryService:
                     except Exception:
                         # A stale or unreadable in-memory cache must not block the normal GraphRAG loader.
                         preloaded = None
-                response = execute_graph_query(payload, preloaded)
+                response = (
+                    execute_graph_query(payload, preloaded, on_answer_chunk=on_answer_chunk)
+                    if on_answer_chunk is not None else execute_graph_query(payload, preloaded)
+                )
                 context = response.get("context", {})
                 llm_calls = response.get("llm_calls", [])
                 return QueryExecution(
@@ -729,6 +743,27 @@ class QueryService:
                 )
             except Exception as exc:
                 return QueryExecution(1, "", str(exc))
+        if pool_enabled():
+            # A pooled worker has GraphRAG imported already: saves about 4.5 s a question.
+            try:
+                response = QueryWorkerPool.instance().run(payload, environment, timeout_seconds, stop_event)
+            except subprocess.TimeoutExpired:
+                return QueryExecution(124, "", "Agentic GraphRAG 搜尋超過單題時間上限")
+            except (WorkerDied, OSError) as exc:
+                return QueryExecution(1, "", str(exc))
+            if "error" in response:
+                return QueryExecution(1, "", str(response.get("error") or "GraphRAG 查詢失敗"))
+            context = response.get("context", {})
+            llm_calls = response.get("llm_calls", [])
+            return QueryExecution(
+                0,
+                str(response.get("answer", "")),
+                "",
+                context if isinstance(context, dict) else {},
+                tuple(item for item in llm_calls if isinstance(item, dict)) if isinstance(llm_calls, list) else (),
+                bool(response.get("index_cache_hit")),
+                response.get("index_load_sec"),
+            )
         try:
             completed = QueryService._run_worker(environment, package_root, worker_payload, timeout_seconds, stop_event)
             response = json.loads(completed.stdout)

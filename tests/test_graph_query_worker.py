@@ -205,5 +205,62 @@ class GraphQueryWorkerTests(unittest.TestCase):
         )
 
 
+class AnswerStreamingTests(unittest.TestCase):
+    def test_basic_and_local_answers_reach_the_callback_chunk_by_chunk(self):
+        import asyncio
+
+        from graphrag.api import query as api_query
+        from graphrag.cli import query as cli_query
+
+        async def chunks(**kwargs):
+            for chunk in ("Torque ", "", "is 25 N·m."):
+                yield chunk
+
+        def search(name):
+            def run(**kwargs):
+                async def collect():
+                    return "".join([chunk async for chunk in getattr(api_query, f"{name}_search_streaming")()])
+                return asyncio.run(collect()), {"sources": []}
+            return run
+
+        originals = {name: getattr(api_query, f"{name}_search_streaming") for name in ("basic", "local")}
+        for name in ("basic", "local"):
+            received: list[str] = []
+            with (
+                patch.object(api_query, f"{name}_search_streaming", side_effect=chunks) as streaming,
+                patch.object(cli_query, f"run_{name}_search", side_effect=search(name)),
+            ):
+                result = execute_graph_query(
+                    {"root_dir": "/tmp/project", "question": "q", "method": name}, None,
+                    on_answer_chunk=received.append,
+                )
+                self.assertIs(getattr(api_query, f"{name}_search_streaming"), streaming)
+            self.assertEqual(received, ["Torque ", "is 25 N·m."])
+            self.assertEqual(result["answer"], "Torque is 25 N·m.")
+        for name, original in originals.items():
+            self.assertIs(getattr(api_query, f"{name}_search_streaming"), original)
+
+    def test_a_failing_callback_does_not_break_the_answer(self):
+        import asyncio
+
+        from automotive_graphrag.graph_query_worker import stream_answer_chunks
+        from graphrag.api import query as api_query
+
+        async def chunks(**kwargs):
+            yield "answer"
+
+        def fail(_chunk):
+            raise RuntimeError("display closed")
+
+        with patch.object(api_query, "basic_search_streaming", side_effect=chunks):
+            undo = stream_answer_chunks("basic", fail)
+            try:
+                async def collect():
+                    return [chunk async for chunk in api_query.basic_search_streaming()]
+                self.assertEqual(asyncio.run(collect()), ["answer"])
+            finally:
+                undo()
+
+
 if __name__ == "__main__":
     unittest.main()

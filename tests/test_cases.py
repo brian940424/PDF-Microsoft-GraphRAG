@@ -8,10 +8,11 @@ from pathlib import Path
 
 from automotive_graphrag.app import create_app
 from automotive_graphrag.cases import CaseService
+from automotive_graphrag.evaluation.source_scoring import strip_citations
 from automotive_graphrag.evidence import Evidence
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
-from automotive_graphrag.portal import UserPortalService, create_portal_app
+from automotive_graphrag.portal import UserPortalService, citation_summary, create_portal_app, streaming_answer_text
 
 
 class StoredQueries:
@@ -133,6 +134,20 @@ class CaseServiceTests(unittest.TestCase):
             portal.ask("L33-SM3E", "不可執行")
         self.assertEqual(len(queries.calls), 2)
 
+    def test_portal_forwards_the_answer_chunk_callback(self) -> None:
+        self.store.update_status("L33-SM3E", "INDEXED")
+        queries = StoredQueries([self.query])
+        portal = UserPortalService(self.store, queries)  # type: ignore[arg-type]
+
+        portal.ask("L33-SM3E", "串流問題", on_answer_chunk=print)
+
+        self.assertIs(queries.options[-1]["on_answer_chunk"], print)
+
+    def test_streaming_answer_hides_citations_and_a_citation_still_being_written(self) -> None:
+        self.assertEqual(streaming_answer_text("鎖緊至 25 N·m [Data: Sources (12)]。"), "鎖緊至 25 N·m。")
+        self.assertEqual(streaming_answer_text("鎖緊至 25 N·m [Data: Sour"), "鎖緊至 25 N·m")
+        self.assertEqual(streaming_answer_text("先拆下蓋板"), "先拆下蓋板")
+
     def test_user_and_admin_apps_expose_separate_controls(self) -> None:
         portal_app = create_portal_app(self.root / "portal-projects")
         admin_app = create_app(self.root / "admin-projects")
@@ -208,6 +223,46 @@ class CaseServiceTests(unittest.TestCase):
         self.assertEqual(project_dropdown.get("value"), "L33-SM3E")
         self.assertTrue(ask_button.get("interactive"))
         self.assertTrue(regenerate_button.get("interactive"))
+
+    def test_portal_pulls_citation_markers_out_of_the_answer(self) -> None:
+        answer = "優先度第 1 為 U1000。[Data: Sources (773); Relationships (7198)]"
+        evidence = [
+            Evidence(
+                evidence_id="E1", rank=1, context_id="773", text_unit_id="tu-773", chunk_id="c-773",
+                section_id="BRC", section_name="BRC", document_id="MA.pdf", page=412, block_id="b1",
+                text="U1000 CAN COMM CIRCUIT",
+            ),
+        ]
+
+        self.assertEqual(strip_citations(answer), "優先度第 1 為 U1000。")
+        self.assertEqual(
+            citation_summary(answer, evidence),
+            "**引用頁碼：** MA.pdf 第 412 頁  \n"
+            "**引用標記：** `[Data: Sources (773); Relationships (7198)]`",
+        )
+        self.assertEqual(citation_summary("沒有引用的回答", evidence), "")
+
+    def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
+        root = self.root / "late-index-portal"
+        store = ProjectStore(root)
+        store.create(
+            project_id="L33-SM3E",
+            display_name="L33 / SM3E",
+            vehicle_name="L33",
+            manual_version="SM3E",
+        )
+        app = create_portal_app(root)
+        store.update_status("L33-SM3E", "INDEXED")
+
+        load_events = [
+            function for function in app.fns.values()
+            if any(event == "load" for _target, event in function.targets)
+        ]
+        self.assertEqual(len(load_events), 1)
+        dropdown = load_events[0].fn(None)
+
+        self.assertEqual(dropdown.choices, [("L33 / SM3E｜L33｜SM3E", "L33-SM3E")])
+        self.assertEqual(dropdown.value, "L33-SM3E")
 
 
 if __name__ == "__main__":

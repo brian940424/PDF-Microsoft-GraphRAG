@@ -39,7 +39,8 @@ from .connections import (
     judge_model_label,
     parse_judge_models,
 )
-from .dashboard3d import dashboard_iframe
+# [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+# from .dashboard3d import dashboard_iframe
 from .documents import (
     MARGIN_OPTION_NAMES as PROCESSING_MARGIN_OPTIONS,
     DocumentInfo,
@@ -58,6 +59,7 @@ from .projects import ProjectError, ProjectStore
 from .querying import QueryService
 from .query_cache import QueryResultCache
 from .semantic_query_cache import read_project_mode, semantic_config, write_project_mode
+from .ui_styles import BASE_CSS
 from .graph_index_cache import GraphIndexManager
 from .question_generation import GeneratedQuestion, QuestionGenerationService
 from .strategy_questions import DEFAULT_STRATEGY_MIX
@@ -80,6 +82,13 @@ from .retrieval_experiments import (
 )
 from .source_sampling import SourceSample, SourceSamplingService
 from .vision import DEFAULT_VISION_SCOPE, SCOPE_ALL, SCOPE_DIAGRAMS, SCOPE_FIGURES, SCOPE_TABLES, VISION_REASONING_EFFORT_OPTIONS, VisionSettings
+
+# [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+# # 開啟專案後、切到 3D 儀表板分頁前顯示；切換分頁時才產生儀表板
+# DASHBOARD_PENDING_HTML = (
+#     '<div style="padding:48px 24px;text-align:center;border:1px dashed #c9d4ea;background:#f4f6fb;'
+#     'border-radius:16px;color:#6b7280">⏳ 正在載入 3D 儀表板…</div>'
+# )
 
 
 NEW_PROJECT_OPTION = "__new_project__"
@@ -122,8 +131,15 @@ def finished_stamp() -> str:
 
 
 def project_table_rows(store: ProjectStore) -> list[list[str | int]]:
-    """Project table rows with the update time shown in Taiwan time."""
-    return [[*row[:-1], display_time(row[-1])] for row in store.table_rows()]
+    """Project table rows with the update time shown in Taiwan time.
+
+    「啟用」欄顯示前台實際可否查詢：除了管理者的啟用設定，也必須已完成建圖（INDEXED），
+    與 ProjectStore.queryable_projects() 的條件一致；儲存的啟用設定本身不變。
+    """
+    return [
+        [*row[:4], bool(row[4]) and row[3] == "INDEXED", display_time(row[5])]
+        for row in store.table_rows()
+    ]
 
 
 def apply_margins_to_all_rows(rows: object | None, margins: list[object]) -> list[list[object]]:
@@ -212,25 +228,7 @@ INDEXING_LOG_AUTOSCROLL_JS = """() => {
         log.scrollTop = log.scrollHeight;
     }, 100);
 }"""
-# 目前主題的按鈕圓角為 0，需明確指定才會顯示為圓角方形
-APP_CSS = """
-.rounded-button {
-    border-radius: 8px !important;
-}
-/* 外觀同 Accordion，但固定展開、不可收合 */
-.static-section .label-wrap {
-    cursor: default !important;
-    pointer-events: none;
-}
-.static-section .label-wrap .icon {
-    display: none;
-}
-/* 按鈕列與周圍元件保持距離 */
-.button-row {
-    background: var(--block-background-fill) !important;
-    padding: var(--spacing-xl) var(--block-padding) !important;
-    gap: var(--spacing-xl) !important;
-}
+APP_CSS = BASE_CSS + """
 /* 建圖完成後的檢視模式隱藏編輯按鈕；用 class 而非 visible，避免工作按鈕的狀態輪詢把按鈕重新顯示 */
 .mode-hidden {
     display: none !important;
@@ -245,15 +243,6 @@ APP_CSS = """
     padding: var(--spacing-xl) var(--block-padding) !important;
     margin: var(--spacing-xl) var(--block-padding) !important;
     width: auto !important;
-}
-/* 沒有訊息時不佔版面，避免上方留白 */
-.collapse-when-empty:has(.md:empty),
-.collapse-when-empty:has(.html-container > .prose:empty) {
-    display: none !important;
-}
-.bold-title > .label-wrap span,
-.bold-title > * > .label-wrap span {
-    font-weight: 700 !important;
 }
 /* 問答頁回答框撐滿到與左欄同高，下方查詢資訊維持原本高度；回答過長時在框內捲動 */
 #query-answer {
@@ -1107,17 +1096,18 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         unlocked = workspace_lock_reason(project_id) is None
         return (
             active_project_label(project_id),
-            *(gr.Tab(interactive=unlocked) for _ in range(5)),
+            # [停用] 3D 儀表板分頁移除後剩 4 個工作分頁
+            *(gr.Tab(interactive=unlocked) for _ in range(4)),
         )
 
-    def render_dashboard(project_id: str | None) -> str:
-        if not project_id:
-            return dashboard_iframe(None, None)
-        try:
-            return dashboard_iframe(store.get(project_id), store.path_for(project_id))
-        except ProjectError as exc:
-            return f"<p>❌ {html.escape(str(exc))}</p>"
-
+    # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+    # def render_dashboard(project_id: str | None) -> str:
+    #     if not project_id:
+    #         return dashboard_iframe(None, None)
+    #     try:
+    #         return dashboard_iframe(store.get(project_id), store.path_for(project_id))
+    #     except ProjectError as exc:
+    #         return f"<p>❌ {html.escape(str(exc))}</p>"
     def open_project(project_id: str | None):
         project_id = selected_project_id(project_id)
         if not project_id:
@@ -1132,7 +1122,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             active_project_label(project.project_id),
             asdict(project),
             key,
-            f"✅ 已開啟專案 {project.project_id}，後續分頁將使用此專案",
+            f"⏳ 正在載入專案 {project.project_id}…",
             connection_status(project.project_id),
         )
 
@@ -1148,16 +1138,19 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         hidden = gr.Group(visible=False)
         if not project_id:
-            return "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden
-        # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）
+            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            return
+        # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）；
+        # Basic／Local 生成回答時逐段顯示，最後再換成完整結果與 Evidence。
         outcome: dict[str, object] = {}
+        chunks: list[str] = []
 
         def run_query() -> None:
             try:
                 outcome["result"] = querying.ask(
                     project_id, question, method, chat_model=chat_model, response_type=response_type,
                     source="manual", reasoning_effort=reasoning_effort,
-                    bypass_cache=bypass_cache,
+                    bypass_cache=bypass_cache, on_answer_chunk=chunks.append,
                 )
             except Exception as exc:  # noqa: BLE001 - 交回主執行緒處理
                 outcome["error"] = exc
@@ -1165,20 +1158,32 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         worker = threading.Thread(target=run_query, daemon=True)
         started = time.monotonic()
         worker.start()
+        shown = 0
         while worker.is_alive():
             elapsed = time.monotonic() - started
-            if method == "agentic":
-                stage = "Agentic Search 規劃與檢索中"
-            else:
-                stage = "模型選擇查詢方法中" if method == "auto" and elapsed < 5 else "GraphRAG 檢索與生成回答中"
-            progress(min(0.95, 1 - math.exp(-elapsed / 30)), desc=f"⏳ {stage}…已經過 {elapsed:.0f} 秒")
-            worker.join(timeout=0.5)
-        progress(1.0, desc="完成")
+            if len(chunks) > shown:
+                shown = len(chunks)
+                yield (
+                    "".join(chunks[:shown]), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
+                    *(gr.skip() for _ in range(6)),
+                )
+            elif not shown:
+                if method == "agentic":
+                    stage = "Agentic Search 規劃與檢索中"
+                else:
+                    stage = "模型選擇查詢方法中" if method == "auto" and elapsed < 5 else "GraphRAG 檢索與生成回答中"
+                progress(min(0.95, 1 - math.exp(-elapsed / 30)), desc=f"⏳ {stage}…已經過 {elapsed:.0f} 秒")
+            worker.join(timeout=0.25)
+        if not shown:
+            # A progress update puts Gradio back in its pending state, whose opaque
+            # overlay would cover the streamed answer until the final result arrives.
+            progress(1.0, desc="完成")
         if isinstance(outcome.get("error"), ProjectError):
-            return "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            return
         if "error" in outcome:
             raise outcome["error"]
-        return query_result_outputs(outcome["result"])
+        yield query_result_outputs(outcome["result"])
 
     def grade_manual_answer(
         project_id: str | None,
@@ -2380,6 +2385,25 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         return gr.update(value=experiment_progress_markup(completed, total, status), visible=visible)
 
     hidden_progress = gr.update(visible=False)
+
+    def open_project_progress_update(completed: int, total: int, stage: str):
+        percent = round(completed * 100 / total) if total else 0
+        return gr.update(
+            visible=True,
+            value=(
+                '<div style="width:100%;padding:0.25rem 0">'
+                f'<progress value="{completed}" max="{max(total, 1)}" '
+                'style="width:100%;height:1rem;accent-color:var(--color-accent)"></progress>'
+                '<div style="display:flex;justify-content:space-between;gap:1rem">'
+                f'<span>⏳ {html.escape(stage)}</span><span>{completed} / {total} 步驟｜{percent}%</span></div></div>'
+            ),
+        )
+
+    def open_project_finished(project_id: str | None, message: str):
+        """全部分頁載入完成才顯示「已開啟」，並收起進度條。"""
+        if project_id and (message or "").startswith("⏳"):
+            message = f"✅ 已開啟專案 {project_id}，後續分頁將使用此專案"
+        return hidden_progress, message
 
     def stream_with_progress(task, render, job: Job | None = None):
         """在背景執行 task(report)，每次 report(...) 時 yield render(...)，最後回傳 task 的結果。
@@ -3617,12 +3641,19 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         next_active = None if project_id == active_id else active_id
         return f"✅ 已刪除專案 {project_id}", *refresh_project_views(None, next_active), False
 
-    def export_selected_project(project_id: str | None, include_cache: bool):
+    def export_selected_project(project_id: str | None, include_cache: bool, progress=gr.Progress()):
         project_id = selected_project_id(project_id)
         if not project_id:
             return "❌ 請先選擇專案", gr.File(value=None, visible=False)
+
+        def report(done: int, total: int, name: str) -> None:
+            desc = f"📦 打包中 {done / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB"
+            progress(done / total if total else 0.0, desc=f"{desc}｜{name}" if name else desc)
+
         try:
-            archive = build_project_archive(store, project_id, include_cache=bool(include_cache))
+            archive = build_project_archive(
+                store, project_id, include_cache=bool(include_cache), progress_callback=report
+            )
         except ProjectError as exc:
             return f"❌ {exc}", gr.File(value=None, visible=False)
         size_mb = archive.stat().st_size / 1024 / 1024
@@ -4551,7 +4582,10 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         allow_custom_value=False,
                     )
                     selected_project_details = gr.JSON(label="專案資料", visible=False, elem_classes="padded-block")
-                    project_enabled = gr.Checkbox(label="啟用一般使用者查詢", value=True)
+                    project_enabled = gr.Checkbox(
+                        label="啟用一般使用者查詢", value=True,
+                        info="專案還需完成建圖（索引狀態為 INDEXED）才會出現在前台；專案清單的「啟用」欄顯示前台實際是否可查詢。",
+                    )
                     with gr.Row(elem_classes="button-row"):
                         open_project_button = gr.Button("開啟專案", variant="primary", elem_classes="rounded-button")
                         update_project_enabled_button = gr.Button("更新啟用狀態", elem_classes="rounded-button")
@@ -4559,9 +4593,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         delete_button = gr.Button("刪除專案", variant="stop", elem_classes="rounded-button")
                     # 由匯出按鈕的確認對話框寫入（是否包含 LLM 快取），不顯示於畫面
                     export_include_cache = gr.Checkbox(visible=False)
+                    # 匯出進度條與結果顯示在按鈕正下方；先寫入「準備打包」讓區塊可見，進度條才看得到
+                    project_export_status = gr.Markdown(elem_classes="collapse-when-empty")
                     project_export_file = gr.File(label="專案匯出檔", visible=False, interactive=False)
                     # 由刪除按鈕的確認對話框寫入，不顯示於畫面
                     delete_confirmation = gr.Checkbox(visible=False)
+                open_project_progress = gr.HTML(visible=False)
                 open_project_result = gr.Markdown(elem_classes="collapse-when-empty")
                 project_activation_result = gr.Markdown(elem_classes="collapse-when-empty")
 
@@ -5560,27 +5597,28 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 experiment_export_button = gr.Button("匯出兩種實驗結果 JSON")
                 experiment_export_status = gr.Markdown()
 
-        with gr.Tab("5 3D 儀表板", interactive=False) as dashboard_tab:
-            dashboard_view = gr.HTML(dashboard_iframe(None, None))
-            dashboard_refresh_button = gr.Button("重新載入儀表板", elem_classes=["rounded-button"])
-            gr.Markdown(
-                "### 地圖說明\n"
-                "**地圖上對應的元素**\n"
-                "* **社群**：白色分區，左上角有標籤，點標籤就能選取。分區在畫面上太小時，標籤會自動隱藏，避免拉遠時疊在一起。\n"
-                "* **實體**：分區地塊上的小建築。高度代表連結度、占地代表出現次數、顏色代表類型。\n"
-                "* **未歸入社群的實體**：集中在「邊境」分區。\n"
-                "* **關係**：屋頂之間的藍色弧線和流動的光點。選取實體時，相關弧線和鄰近地塊會亮起來，上方插一根藍色圖釘。\n"
-                "* **最近問答**：沿著道路繞行的卡車，貨櫃色帶代表檢索方法。點卡車可以看那筆問答，例如它的耗時。\n"
-                "  \n"
-                "**畫面周圍的區塊**\n"
-                "* **導覽列**：可搜尋實體和社群，按 `/` 可以直接聚焦搜尋框；旁邊顯示專案名稱和建圖耗時。\n"
-                "* **KPI 卡**：實體、關係、社群、問答四張。\n"
-                "* **地圖控制**：放大、縮小、左右旋轉 45°、回到全景。\n"
-                "* **右側詳細卡**：沒選取時顯示總覽，選取後顯示該實體、社群或問答的細節。\n"
-                "* **右下分頁**：社群清單、類型篩選、問答紀錄。\n"
-                "* **左下「建圖流程」**：文件頁 → Chunk → 實體 → 關係 → 社群，各階段的數量，旁邊可以翻閱最近問答。\n"
-            )
-
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # with gr.Tab("5 3D 儀表板", interactive=False) as dashboard_tab:
+        #     dashboard_view = gr.HTML(dashboard_iframe(None, None))
+        #     dashboard_loaded_project = gr.State(None)
+        #     dashboard_refresh_button = gr.Button("重新載入儀表板", elem_classes=["rounded-button"])
+        #     gr.Markdown(
+        #         "### 地圖說明\n"
+        #         "**地圖上對應的元素**\n"
+        #         "* **社群**：白色分區，左上角有標籤，點標籤就能選取。分區在畫面上太小時，標籤會自動隱藏，避免拉遠時疊在一起。\n"
+        #         "* **實體**：分區地塊上的小建築。高度代表連結度、占地代表出現次數、顏色代表類型。\n"
+        #         "* **未歸入社群的實體**：集中在「邊境」分區。\n"
+        #         "* **關係**：屋頂之間的藍色弧線和流動的光點。選取實體時，相關弧線和鄰近地塊會亮起來，上方插一根藍色圖釘。\n"
+        #         "* **最近問答**：沿著道路繞行的卡車，貨櫃色帶代表檢索方法。點卡車可以看那筆問答，例如它的耗時。\n"
+        #         "  \n"
+        #         "**畫面周圍的區塊**\n"
+        #         "* **導覽列**：可搜尋實體和社群，按 `/` 可以直接聚焦搜尋框；旁邊顯示專案名稱和建圖耗時。\n"
+        #         "* **KPI 卡**：實體、關係、社群、問答四張。\n"
+        #         "* **地圖控制**：放大、縮小、左右旋轉 45°、回到全景。\n"
+        #         "* **右側詳細卡**：沒選取時顯示總覽，選取後顯示該實體、社群或問答的細節。\n"
+        #         "* **右下分頁**：社群清單、類型篩選、問答紀錄。\n"
+        #         "* **左下「建圖流程」**：文件頁 → Chunk → 實體 → 關係 → 社群，各階段的數量，旁邊可以翻閱最近問答。\n"
+        #     )
         with gr.Tab("自動評測（已整合）", visible=False):
             gr.Markdown(
                 "## 答案正確性自動評測\n"
@@ -5713,7 +5751,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             generated_evidence = gr.JSON(label="引用來源與 Gold Evidence")
             generated_question_export = gr.File(label="Question Set JSON")
 
-        workspace_lock_outputs = [active_project_banner, documents_tab, query_tab, autoqa_tab, experiment_tab, dashboard_tab]
+        # [停用] 3D 儀表板分頁（dashboard_tab）已移除
+        workspace_lock_outputs = [active_project_banner, documents_tab, query_tab, autoqa_tab, experiment_tab]
         refresh_button.click(
             refresh_project_views,
             inputs=[selected_project, active_project_id],
@@ -5734,46 +5773,66 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             experiment_metric_flag_values, inputs=active_project_id,
             outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics],
         )
-        open_project_button.click(
-            open_project,
-            inputs=selected_project,
-            outputs=[active_project_id, active_project_banner, selected_project_details, api_key, open_project_result, connection_state],
-        ).then(
-            workspace_tab_states, inputs=active_project_id, outputs=workspace_lock_outputs,
-        ).then(
-            active_project_views,
-            inputs=active_project_id,
-            outputs=[document_table, processing_options_table, target_documents, document_empty_notice,
-                     automatic_question_set, sampling_sections],
-        ).then(
-            automatic_qa_saved_view,
-            inputs=active_project_id,
-            outputs=[autoqa_result, autoqa_questions_table, autoqa_question_set_state, autoqa_summary,
-                     autoqa_table, autoqa_generation_status, autoqa_judge_button, autoqa_response_type],
-        ).then(**autoqa_table_refresh).then(
-            automatic_qa_metric_flag_values,
-            inputs=[active_project_id, autoqa_question_set_state],
-            outputs=[autoqa_enable_llm_judge, autoqa_enable_classic_metrics],
-        ).then(
-            autoqa_question_set_choices,
-            inputs=[active_project_id, autoqa_question_set_state],
-            outputs=autoqa_question_set_selector,
-        ).then(
-            lambda: (hidden_progress,) * 3,
-            outputs=[autoqa_generate_progress, autoqa_answer_progress, autoqa_judge_progress],
-        ).then(
-            experiment_view,
-            inputs=active_project_id,
-            outputs=[experiment_status, experiment_question_set_state, experiment_question_preview,
-                     experiment_summary_table, experiment_dataset_summary_table, experiment_result_table,
-                     experiment_max_concurrency, experiment_judge_model,
-                     experiment_generation_status, experiment_evaluate_button, experiment_evaluation_mode],
-        ).then(refresh_experiment_groups, inputs=experiment_group_revision, outputs=experiment_group_revision).then(
-            experiment_progress_views, inputs=active_project_id,
-            outputs=[experiment_progress_bar, experiment_evaluate_progress],
-        ).then(**experiment_table_refresh).then(
-            experiment_metric_flag_values, inputs=active_project_id,
-            outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics],
+        # 開啟專案分階段載入各分頁；每個階段完成後推進按鈕下方的進度條
+        open_project_stages = [
+            ("讀取專案設定", [
+                dict(fn=open_project, inputs=selected_project,
+                     outputs=[active_project_id, active_project_banner, selected_project_details, api_key,
+                              open_project_result, connection_state]),
+                dict(fn=workspace_tab_states, inputs=active_project_id, outputs=workspace_lock_outputs),
+            ]),
+            ("載入文件與建圖", [
+                dict(fn=active_project_views, inputs=active_project_id,
+                     outputs=[document_table, processing_options_table, target_documents, document_empty_notice,
+                              automatic_question_set, sampling_sections]),
+            ]),
+            ("載入自動問答測試", [
+                dict(fn=automatic_qa_saved_view, inputs=active_project_id,
+                     outputs=[autoqa_result, autoqa_questions_table, autoqa_question_set_state, autoqa_summary,
+                              autoqa_table, autoqa_generation_status, autoqa_judge_button, autoqa_response_type]),
+                autoqa_table_refresh,
+                dict(fn=automatic_qa_metric_flag_values, inputs=[active_project_id, autoqa_question_set_state],
+                     outputs=[autoqa_enable_llm_judge, autoqa_enable_classic_metrics]),
+                dict(fn=autoqa_question_set_choices, inputs=[active_project_id, autoqa_question_set_state],
+                     outputs=autoqa_question_set_selector),
+                dict(fn=lambda: (hidden_progress,) * 3,
+                     outputs=[autoqa_generate_progress, autoqa_answer_progress, autoqa_judge_progress]),
+            ]),
+            ("載入檢索實驗", [
+                dict(fn=experiment_view, inputs=active_project_id,
+                     outputs=[experiment_status, experiment_question_set_state, experiment_question_preview,
+                              experiment_summary_table, experiment_dataset_summary_table, experiment_result_table,
+                              experiment_max_concurrency, experiment_judge_model,
+                              experiment_generation_status, experiment_evaluate_button, experiment_evaluation_mode]),
+                dict(fn=refresh_experiment_groups, inputs=experiment_group_revision, outputs=experiment_group_revision),
+                dict(fn=experiment_progress_views, inputs=active_project_id,
+                     outputs=[experiment_progress_bar, experiment_evaluate_progress]),
+                experiment_table_refresh,
+                dict(fn=experiment_metric_flag_values, inputs=active_project_id,
+                     outputs=[experiment_enable_llm_judge, experiment_enable_classic_metrics]),
+            ]),
+        ]
+        open_project_event = open_project_button.click(
+            lambda: open_project_progress_update(0, len(open_project_stages), open_project_stages[0][0]),
+            outputs=open_project_progress,
+            show_progress="hidden",
+        )
+        for stage_index, (_stage, stage_steps) in enumerate(open_project_stages):
+            for step in stage_steps:
+                open_project_event = open_project_event.then(**step)
+            if stage_index + 1 < len(open_project_stages):
+                open_project_event = open_project_event.then(
+                    lambda done=stage_index + 1: open_project_progress_update(
+                        done, len(open_project_stages), open_project_stages[done][0]
+                    ),
+                    outputs=open_project_progress,
+                    show_progress="hidden",
+                )
+        open_project_event.then(
+            open_project_finished,
+            inputs=[active_project_id, open_project_result],
+            outputs=[open_project_progress, open_project_result],
+            show_progress="hidden",
         )
         selected_project.change(
             lambda project_id: (
@@ -5789,11 +5848,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 gr.Button(visible=project_id not in SPECIAL_PROJECT_OPTIONS),
                 gr.Button(visible=project_id not in SPECIAL_PROJECT_OPTIONS),
                 gr.File(value=None, visible=False),
+                "",
             ),
             inputs=selected_project,
             outputs=[selected_project_details, project_enabled, open_project_button, update_project_enabled_button,
                      new_project_group, import_project_group,
-                     delete_button, export_project_button, project_export_file],
+                     delete_button, export_project_button, project_export_file, project_export_status],
         )
         selected_project.change(
             portal_defaults_view,
@@ -5835,9 +5895,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 "按「確定」包含快取；按「取消」不包含快取。')"
             ),
         ).then(
+            lambda: ("📦 準備打包…", gr.File(value=None, visible=False)),
+            outputs=[project_export_status, project_export_file],
+            show_progress="hidden",
+        ).then(
             export_selected_project,
             inputs=[selected_project, export_include_cache],
-            outputs=[result, project_export_file],
+            outputs=[project_export_status, project_export_file],
         )
         project_import_file.change(
             lambda path: gr.Button(interactive=bool(path)),
@@ -6416,7 +6480,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[query_history_table, query_history_ids],
             show_progress="hidden",
         )
-        for history_trigger in (query_history_refresh.click, query_tab.select, active_project_id.change):
+        # 換專案時只清空表格；切到「2 問答測試」分頁時才讀取歷史（大型專案讀取要數秒）
+        active_project_id.change(
+            lambda: ([], []), outputs=[query_history_table, query_history_ids], show_progress="hidden",
+        )
+        for history_trigger in (query_history_refresh.click, query_tab.select):
             history_trigger(
                 load_query_history,
                 inputs=query_project,
@@ -6684,7 +6752,21 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[autoqa_judge_model, autoqa_judge_selection_status],
             show_progress="hidden",
         )
-        active_project_id.change(render_dashboard, inputs=active_project_id, outputs=dashboard_view)
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # # 3D 儀表板的 HTML 可達數十 MB，開啟專案時不產生；切到「5 3D 儀表板」分頁才載入，
+        # # 同一專案已載入過就不重複產生
+        # active_project_id.change(
+        #     lambda project_id: (dashboard_iframe(None, None) if not project_id else DASHBOARD_PENDING_HTML, None),
+        #     inputs=active_project_id,
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        #     show_progress="hidden",
+        # )
+        # dashboard_tab.select(
+        #     lambda project_id, loaded: (gr.update(), loaded) if project_id and project_id == loaded
+        #     else (render_dashboard(project_id), project_id),
+        #     inputs=[active_project_id, dashboard_loaded_project],
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        # )
         running_job_outputs = [
             preprocess_button, preprocess_stop_button,
             index_button, index_stop_button,
@@ -6710,7 +6792,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         # generate section is also re-checked whenever running jobs are re-checked.
         for trigger in (active_project_id.change, running_jobs_timer.tick):
             trigger(**autoqa_section_views, concurrency_limit=None)
-        dashboard_refresh_button.click(render_dashboard, inputs=active_project_id, outputs=dashboard_view)
+        # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
+        # dashboard_refresh_button.click(
+        #     lambda project_id: (render_dashboard(project_id), project_id),
+        #     inputs=active_project_id,
+        #     outputs=[dashboard_view, dashboard_loaded_project],
+        # )
     return demo
 
 
@@ -6746,7 +6833,12 @@ def document_row(document: DocumentInfo) -> list[str | int | None]:
 
 
 def main() -> None:
-    create_app().queue(default_concurrency_limit=1).launch(js=INDEXING_LOG_AUTOSCROLL_JS, css=APP_CSS)
+    from .graph_query_worker import start_query_preload
+
+    app = create_app()
+    # Built after the UI, so the background imports do not race the UI's own imports.
+    start_query_preload()
+    app.queue(default_concurrency_limit=1).launch(js=INDEXING_LOG_AUTOSCROLL_JS, css=APP_CSS)
 
 
 if __name__ == "__main__":
