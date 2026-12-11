@@ -51,11 +51,11 @@ def added_by_line(added_by: object) -> str:
     return f"來源：{ADDED_BY_LABELS.get(str(added_by), f'程式補入（{added_by}）')}  \n"
 
 
-def evidence_detail_markdown(item: dict[str, object], show_variant: bool = False) -> str:
+def evidence_detail_markdown(item: dict[str, object], show_variant: bool = False, cited: bool = False) -> str:
     """Full text of one evidence for the portal and the admin query test: heading, a quoted note, the passage.
 
     The note gathers the section, the heading path from the text unit's first line, who added it and the ids;
-    the passage is laid out by :func:`readable_evidence_body`.
+    the passage is laid out by :func:`readable_evidence_body`. ``cited`` marks a passage the answer cites.
     """
     location = (
         ("社群報告涵蓋" if item.get("source_type") == "community_report" else "")
@@ -78,7 +78,7 @@ def evidence_detail_markdown(item: dict[str, object], show_variant: bool = False
     if item.get("text_unit_id"):
         notes.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
     return (
-        f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
+        f"### [{item['evidence_id']}] {item['document_id']} — {location}{'（引用段落）' if cited else ''}\n\n"
         + "  \n".join(f"> {note}" for note in notes)
         + f"\n\n{readable_evidence_body(body)}"
     )

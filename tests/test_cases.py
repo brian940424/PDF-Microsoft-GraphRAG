@@ -292,7 +292,9 @@ class CaseServiceTests(unittest.TestCase):
 
         self.assertIn("**引用證據：** `E2`", outputs[0])
         self.assertEqual(outputs[2], [["✓", "E2", "BR.pdf", "—"], ["", "E1", "BR.pdf", "—"]])
-        self.assertTrue(outputs[4].startswith("### [E2]"))
+        self.assertTrue(outputs[4].startswith("### [E2] BR.pdf — GraphRAG 社群報告（無單一 PDF 頁碼）（引用段落）\n"))
+        self.assertEqual(outputs[3].choices, [("E2（引用段落）", "E2"), ("E1", "E1")])
+        self.assertEqual(outputs[3].value, "E2")
 
     def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
         root = self.root / "late-index-portal"

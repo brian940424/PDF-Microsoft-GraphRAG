@@ -278,7 +278,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def evidence_detail(evidence_id: str | None, values: list[dict[str, object]]) -> str:
         item = next((value for value in values or [] if value.get("evidence_id") == evidence_id), None)
-        return evidence_detail_markdown(item) if item else ""
+        return evidence_detail_markdown(item, cited=bool(item.get("cited"))) if item else ""
 
     def project_view(project_id: str | None):
         # 依序對應 project_outputs 中 project_header 之後的元件
@@ -348,12 +348,16 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         if result.status != "COMPLETED":
             yield (f"❌ 查詢失敗：{result.error}", *empty)
             return
-        values = [asdict(item) for item in result.evidence]
-        # 被引用的證據排最前，預設打開第一筆被引用的
+        # 被引用的證據排最前，預設打開第一筆被引用的；選單與全文標題都標出（引用段落）
         ordered, rows = evidence_table_rows(result.answer, result.evidence)
+        cited_ids = {row[1] for row in rows if row[0]}
+        values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in result.evidence]
         selected = ordered[0].evidence_id if ordered else None
         selector = gr.Dropdown(
-            choices=[item.evidence_id for item in ordered],
+            choices=[
+                (f"{item.evidence_id}（引用段落）" if item.evidence_id in cited_ids else item.evidence_id, item.evidence_id)
+                for item in ordered
+            ],
             value=selected,
         )
         detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
