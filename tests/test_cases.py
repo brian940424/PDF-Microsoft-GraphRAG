@@ -13,7 +13,7 @@ from automotive_graphrag.evidence import Evidence
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
 from automotive_graphrag.portal import (
-    UserPortalService, citation_summary, create_portal_app, evidence_table, streaming_answer_text,
+    UserPortalService, citation_summary, create_portal_app, evidence_table_rows, streaming_answer_text,
 )
 
 
@@ -257,10 +257,42 @@ class CaseServiceTests(unittest.TestCase):
             )
 
         evidence = [item("E1", "681", 11), item("E2", "682", 12), item("E3", "737", 49)]
-        ordered, rows = evidence_table("厚度 11.0 mm。[Data: Sources (737)]", evidence)
+        ordered, rows = evidence_table_rows("厚度 11.0 mm。[Data: Sources (737)]", evidence)
 
         self.assertEqual([value.evidence_id for value in ordered], ["E3", "E1", "E2"])
         self.assertEqual(rows, [["✓", "E3", "BR.pdf", "49"], ["", "E1", "BR.pdf", "11"], ["", "E2", "BR.pdf", "12"]])
+
+    def test_portal_ask_lists_cited_evidence_first(self) -> None:
+        # 回答處理函式整段跑過一次：表格元件與排序函式同名時曾在查詢後出錯
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from automotive_graphrag import portal
+
+        root = self.root / "ask-portal"
+        store = ProjectStore(root)
+        store.create(project_id="P1", display_name="P1", vehicle_name="L33", manual_version="SM3E")
+        store.update_status("P1", "INDEXED")
+        evidence = [
+            Evidence(
+                evidence_id=evidence_id, rank=rank, context_id=context_id, text_unit_id=f"tu-{context_id}",
+                chunk_id=f"c-{context_id}", section_id="BR", section_name="BR", document_id="BR.pdf", page=None,
+                block_id="b1", text="text",
+            )
+            for rank, (evidence_id, context_id) in enumerate([("E1", "681"), ("E2", "737")], start=1)
+        ]
+        result = SimpleNamespace(
+            status="COMPLETED", answer="厚度 11.0 mm。[Data: Sources (737)]", evidence=evidence, method="basic",
+            execution_metadata={}, duration_seconds=1.0, query_cache_hit=False, query_id="q1", error=None,
+        )
+        with mock.patch.object(portal.UserPortalService, "ask", lambda self, *args, **kwargs: result):
+            app = create_portal_app(root)
+            ask = next(block.fn for block in app.fns.values() if getattr(block.fn, "__name__", "") == "ask")
+            *_, outputs = ask("P1", "厚度？", False, progress=lambda *args, **kwargs: None)
+
+        self.assertIn("**引用證據：** `E2`", outputs[0])
+        self.assertEqual(outputs[2], [["✓", "E2", "BR.pdf", "—"], ["", "E1", "BR.pdf", "—"]])
+        self.assertTrue(outputs[4].startswith("### [E2]"))
 
     def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
         root = self.root / "late-index-portal"

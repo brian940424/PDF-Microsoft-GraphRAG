@@ -154,7 +154,7 @@ def citation_summary(answer: str, evidence: list[object]) -> str:
     return "  \n".join(lines)
 
 
-def evidence_table(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
+def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
     """回答引用的證據排在最前並打勾，其餘依檢索順序列在後面；回傳排序後的證據與表格列。"""
     cited_ids = {item.evidence_id for item in cited_evidence(answer, evidence)}
     ordered = [item for item in evidence if item.evidence_id in cited_ids]
@@ -350,7 +350,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             return
         values = [asdict(item) for item in result.evidence]
         # 被引用的證據排最前，預設打開第一筆被引用的
-        ordered, rows = evidence_table(result.answer, result.evidence)
+        ordered, rows = evidence_table_rows(result.answer, result.evidence)
         selected = ordered[0].evidence_id if ordered else None
         selector = gr.Dropdown(
             choices=[item.evidence_id for item in ordered],
