@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 
+from .evaluation.source_scoring import citation_blocks, cited_evidence, cited_sources
 from .projects import ProjectError, ProjectStore
 from .source_metadata import SourceMetadataService
 from .variants import project_variants
@@ -190,6 +191,48 @@ def _wraps(raw: str) -> bool:
 def _join_wrapped(head: str, tail: str) -> str:
     head = head.rstrip()
     return head[:-1] + tail if head.endswith("-") else f"{head} {tail}"
+
+
+def citation_summary(answer: str, evidence: list[object]) -> str:
+    """回答引用的來源：對應到的手冊頁碼，以及引用的證據編號（與下方表格的 Evidence ID 相同）。"""
+    lines = []
+    pages = [
+        f"{item['document_name']} 第 {'、'.join(str(page) for page in item['pages'])} 頁"
+        if item["pages"] else str(item["document_name"])
+        for item in cited_sources(answer, evidence)
+    ]
+    if pages:
+        lines.append(f"**引用頁碼：** {'；'.join(pages)}")
+    cited = [str(item.evidence_id) for item in cited_evidence(answer, evidence)]
+    if cited:
+        lines.append(f"**引用證據：** {' '.join(f'`{evidence_id}`' for evidence_id in cited)}")
+    else:
+        # 引用對不到任何檢索到的段落時，保留原始標記供人工判讀
+        blocks = [f"`[{block.strip()}]`" for block in citation_blocks(answer)]
+        if blocks:
+            lines.append(f"**引用標記：** {' '.join(blocks)}")
+    return "  \n".join(lines)
+
+
+def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
+    """回答引用的證據排在最前並打勾，其餘依檢索順序列在後面；回傳排序後的證據與表格列。"""
+    cited_ids = {item.evidence_id for item in cited_evidence(answer, evidence)}
+    ordered = [item for item in evidence if item.evidence_id in cited_ids]
+    ordered += [item for item in evidence if item.evidence_id not in cited_ids]
+    rows = [
+        ["✓" if item.evidence_id in cited_ids else "", item.evidence_id, item.document_id,
+         evidence_page_label(item) or "—"]
+        for item in ordered
+    ]
+    return ordered, rows
+
+
+def evidence_selector_choices(ordered: list[object], cited_ids: set[str]) -> list[tuple[str, str]]:
+    """證據下拉選單：被引用的在編號後加（引用段落），選項的值仍是 Evidence ID。"""
+    return [
+        (f"{item.evidence_id}（引用段落）" if item.evidence_id in cited_ids else item.evidence_id, item.evidence_id)
+        for item in ordered
+    ]
 
 
 def evidence_page_label(evidence: Evidence) -> str | None:

@@ -18,8 +18,8 @@ from .cases import CaseService
 from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
-from .evaluation.source_scoring import citation_blocks, cited_evidence, cited_sources, strip_citations
-from .evidence import evidence_detail_markdown, evidence_page_label
+from .evaluation.source_scoring import strip_citations
+from .evidence import citation_summary, evidence_detail_markdown, evidence_selector_choices, evidence_table_rows
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
@@ -131,40 +131,6 @@ PORTAL_CSS = BASE_CSS + """
     text-align: center;
 }
 """
-
-
-def citation_summary(answer: str, evidence: list[object]) -> str:
-    """回答引用的來源：對應到的手冊頁碼，以及引用的證據編號（與下方表格的 Evidence ID 相同）。"""
-    lines = []
-    pages = [
-        f"{item['document_name']} 第 {'、'.join(str(page) for page in item['pages'])} 頁"
-        if item["pages"] else str(item["document_name"])
-        for item in cited_sources(answer, evidence)
-    ]
-    if pages:
-        lines.append(f"**引用頁碼：** {'；'.join(pages)}")
-    cited = [str(item.evidence_id) for item in cited_evidence(answer, evidence)]
-    if cited:
-        lines.append(f"**引用證據：** {' '.join(f'`{evidence_id}`' for evidence_id in cited)}")
-    else:
-        # 引用對不到任何檢索到的段落時，保留原始標記供人工判讀
-        blocks = [f"`[{block.strip()}]`" for block in citation_blocks(answer)]
-        if blocks:
-            lines.append(f"**引用標記：** {' '.join(blocks)}")
-    return "  \n".join(lines)
-
-
-def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
-    """回答引用的證據排在最前並打勾，其餘依檢索順序列在後面；回傳排序後的證據與表格列。"""
-    cited_ids = {item.evidence_id for item in cited_evidence(answer, evidence)}
-    ordered = [item for item in evidence if item.evidence_id in cited_ids]
-    ordered += [item for item in evidence if item.evidence_id not in cited_ids]
-    rows = [
-        ["✓" if item.evidence_id in cited_ids else "", item.evidence_id, item.document_id,
-         evidence_page_label(item) or "—"]
-        for item in ordered
-    ]
-    return ordered, rows
 
 
 def streaming_answer_text(partial: str) -> str:
@@ -353,13 +319,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         cited_ids = {row[1] for row in rows if row[0]}
         values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in result.evidence]
         selected = ordered[0].evidence_id if ordered else None
-        selector = gr.Dropdown(
-            choices=[
-                (f"{item.evidence_id}（引用段落）" if item.evidence_id in cited_ids else item.evidence_id, item.evidence_id)
-                for item in ordered
-            ],
-            value=selected,
-        )
+        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
         detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
         with gr.Group():

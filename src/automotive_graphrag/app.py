@@ -49,7 +49,10 @@ from .documents import (
     PageReview,
 )
 from .downloads import stage_downloads
-from .evidence import Evidence, evidence_detail_markdown, evidence_page_label
+from .evidence import (
+    Evidence, citation_summary, evidence_detail_markdown, evidence_selector_choices,
+    evidence_table_rows,
+)
 from .ground_truth import GroundTruthService
 from .indexing import IndexingService, condense_indexing_log, parse_indexing_progress
 from .evaluation.source_scoring import cited_sources, strip_citations
@@ -195,7 +198,7 @@ VISION_SCOPE_CHOICES = [
 REASONING_EFFORT_CHOICES = [(value, value) for value in ("low", "medium", "high")]
 VISION_REASONING_EFFORT_CHOICES = [(value, value) for value in VISION_REASONING_EFFORT_OPTIONS]
 # 同前台：只列對照證據需要的欄位，Chunk 與 Text Unit 在證據全文的標頭裡
-EVIDENCE_COLUMNS = ["Evidence ID", "來源／文件", "頁碼"]
+EVIDENCE_COLUMNS = ["回答引用", "Evidence ID", "來源／文件", "頁碼"]
 # 表頭加五列的高度，超過五筆時表格內捲動
 EVIDENCE_TABLE_MAX_HEIGHT = 230
 SOURCE_COLUMNS = ["PDF", "Page", "Chunk ID", "Section", "Text"]
@@ -1275,24 +1278,17 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             summary += f"\n\n**{detail_label}：** {query_result.routing_reason}"
         if query_result.status == "FAILED":
             return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
-        evidence_values = [asdict(item) for item in query_result.evidence]
-        evidence_rows = [
-            [item.evidence_id, item.document_id, evidence_page_label(item) or "—"]
-            for item in query_result.evidence
-        ]
-        if query_result.evidence:
-            selected = query_result.evidence[0].evidence_id
-            detail = evidence_markdown(selected, evidence_values)
-        else:
-            selected = None
-            detail = ""
-        selector = gr.Dropdown(
-            choices=[item.evidence_id for item in query_result.evidence],
-            value=selected,
-        )
+        # 同前台：被引用的證據排最前、打勾，預設打開第一筆被引用的；選單與全文標題標出（引用段落）
+        ordered, evidence_rows = evidence_table_rows(query_result.answer, query_result.evidence)
+        cited_ids = {row[1] for row in evidence_rows if row[0]}
+        evidence_values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in query_result.evidence]
+        selected = ordered[0].evidence_id if ordered else None
+        detail = evidence_markdown(selected, evidence_values) if selected else ""
+        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
+        citations = citation_summary(query_result.answer, query_result.evidence)
         return (
             query_result.answer,
-            f"✅ {summary}",
+            f"✅ {summary}" + (f"\n\n{citations}" if citations else ""),
             evidence_rows,
             selector,
             detail,
@@ -1358,7 +1354,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
 
     def evidence_markdown(evidence_id: str | None, evidence_values: list[dict[str, object]]) -> str:
         item = next((value for value in evidence_values or [] if value.get("evidence_id") == evidence_id), None)
-        return evidence_detail_markdown(item, show_variant=True) if item else ""
+        return evidence_detail_markdown(item, show_variant=True, cited=bool(item.get("cited"))) if item else ""
 
     def question_set_choices(project_id: str | None) -> list[tuple[str, str]]:
         if not project_id:
@@ -4980,10 +4976,11 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["str", "str", "str"],
+                    datatype=["str", "str", "str", "str"],
                     max_height=EVIDENCE_TABLE_MAX_HEIGHT,
-                    label="Top Evidence",
+                    label="檢索到的手冊段落",
                 )
+                gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。")
                 query_evidence_selector = gr.Dropdown(label="選取證據全文")
                 query_evidence_detail = gr.Markdown(elem_id="admin-evidence-text")
                 query_context = gr.JSON(label="原始 GraphRAG Query Context")
