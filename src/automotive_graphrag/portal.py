@@ -25,7 +25,10 @@ from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
 
 
-EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
+# 前台只列使用者對照證據需要的欄位；排序、Chunk ID、Score 屬除錯資訊，留在後台問答測試
+EVIDENCE_COLUMNS = ["Evidence ID", "來源／文件", "頁碼"]
+# 表頭加五列的高度，超過五筆時表格內捲動
+EVIDENCE_TABLE_MAX_HEIGHT = 230
 
 PORTAL_CSS = BASE_CSS + """
 /* 維修問答區開頭的專案說明，與下方問答欄保持距離 */
@@ -350,7 +353,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             return
         values = [asdict(item) for item in result.evidence]
         rows = [
-            [item.rank, item.evidence_id, item.document_id, evidence_page_label(item) or "—", item.chunk_id or "—", item.score]
+            [item.evidence_id, item.document_id, evidence_page_label(item) or "—"]
             for item in result.evidence
         ]
         selected = result.evidence[0].evidence_id if result.evidence else None
@@ -469,7 +472,8 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["number", "str", "str", "number", "str", "number"],
+                    datatype=["str", "str", "str"],
+                    max_height=EVIDENCE_TABLE_MAX_HEIGHT,
                     label="回答採用的 Evidence",
                 )
                 evidence_selector = gr.Dropdown(label="查看證據全文")
