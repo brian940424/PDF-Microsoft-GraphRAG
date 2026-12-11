@@ -12,7 +12,9 @@ from automotive_graphrag.evaluation.source_scoring import strip_citations
 from automotive_graphrag.evidence import Evidence
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
-from automotive_graphrag.portal import UserPortalService, citation_summary, create_portal_app, streaming_answer_text
+from automotive_graphrag.portal import (
+    UserPortalService, citation_summary, create_portal_app, evidence_table, streaming_answer_text,
+)
 
 
 class StoredQueries:
@@ -164,7 +166,7 @@ class CaseServiceTests(unittest.TestCase):
         }
         self.assertIn("車型／專案", portal_labels)
         self.assertIn("維修問題", portal_labels)
-        self.assertIn("回答採用的 Evidence", portal_labels)
+        self.assertIn("檢索到的手冊段落", portal_labels)
         self.assertIn("案例 JSON", portal_labels)
         self.assertNotIn("LiteLLM Base URL", portal_labels)
         self.assertIn("LiteLLM Base URL", admin_labels)
@@ -238,9 +240,27 @@ class CaseServiceTests(unittest.TestCase):
         self.assertEqual(
             citation_summary(answer, evidence),
             "**引用頁碼：** MA.pdf 第 412 頁  \n"
-            "**引用標記：** `[Data: Sources (773); Relationships (7198)]`",
+            "**引用證據：** `E1`",
         )
         self.assertEqual(citation_summary("沒有引用的回答", evidence), "")
+        # 引用對不到檢索到的段落時，仍顯示原始標記
+        self.assertEqual(
+            citation_summary("回答。[Data: Reports (5)]", evidence), "**引用標記：** `[Data: Reports (5)]`",
+        )
+
+    def test_portal_evidence_table_puts_cited_evidence_first(self) -> None:
+        def item(evidence_id: str, context_id: str, page: int) -> Evidence:
+            return Evidence(
+                evidence_id=evidence_id, rank=int(evidence_id[1:]), context_id=context_id, text_unit_id=f"tu-{context_id}",
+                chunk_id=f"c-{context_id}", section_id="BR", section_name="BR", document_id="BR.pdf", page=page,
+                block_id="b1", text="text",
+            )
+
+        evidence = [item("E1", "681", 11), item("E2", "682", 12), item("E3", "737", 49)]
+        ordered, rows = evidence_table("厚度 11.0 mm。[Data: Sources (737)]", evidence)
+
+        self.assertEqual([value.evidence_id for value in ordered], ["E3", "E1", "E2"])
+        self.assertEqual(rows, [["✓", "E3", "BR.pdf", "49"], ["", "E1", "BR.pdf", "11"], ["", "E2", "BR.pdf", "12"]])
 
     def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
         root = self.root / "late-index-portal"

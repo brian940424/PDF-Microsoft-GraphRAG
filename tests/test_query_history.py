@@ -96,7 +96,7 @@ class QueryHistoryUiTests(unittest.TestCase):
         self.assertEqual(response_type["value"], "List of 3-7 Points")
         self.assertEqual(answer, "雨刷不動？ 的回答")
         self.assertIn("✅", summary)
-        self.assertEqual(rows[0][1], "E1")
+        self.assertEqual(rows[0][0], "E1")
         self.assertEqual(selector.value, "E1")
         self.assertIn("來源全文", detail)
         self.assertEqual(values[0]["evidence_id"], "E1")

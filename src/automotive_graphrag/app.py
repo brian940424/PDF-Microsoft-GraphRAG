@@ -49,7 +49,7 @@ from .documents import (
     PageReview,
 )
 from .downloads import stage_downloads
-from .evidence import Evidence, added_by_line, evidence_page_label
+from .evidence import Evidence, evidence_detail_markdown, evidence_page_label
 from .ground_truth import GroundTruthService
 from .indexing import IndexingService, condense_indexing_log, parse_indexing_progress
 from .evaluation.source_scoring import cited_sources, strip_citations
@@ -194,7 +194,10 @@ VISION_SCOPE_CHOICES = [
 ]
 REASONING_EFFORT_CHOICES = [(value, value) for value in ("low", "medium", "high")]
 VISION_REASONING_EFFORT_CHOICES = [(value, value) for value in VISION_REASONING_EFFORT_OPTIONS]
-EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
+# 同前台：只列對照證據需要的欄位，Chunk 與 Text Unit 在證據全文的標頭裡
+EVIDENCE_COLUMNS = ["Evidence ID", "來源／文件", "頁碼"]
+# 表頭加五列的高度，超過五筆時表格內捲動
+EVIDENCE_TABLE_MAX_HEIGHT = 230
 SOURCE_COLUMNS = ["PDF", "Page", "Chunk ID", "Section", "Text"]
 RETRIEVAL_COLUMNS = ["題號", "Gold Evidence", "檢索證據", "Evidence Hit", "Evidence Precision", "Document Hit"]
 SAMPLE_COLUMNS = ["PDF", "Page", "Section", "Content Type", "Characters", "Chunk ID"]
@@ -229,6 +232,10 @@ INDEXING_LOG_AUTOSCROLL_JS = """() => {
     }, 100);
 }"""
 APP_CSS = BASE_CSS + """
+/* 問答測試的證據原文每行各成一段，段距縮小以免拉得太開（同前台） */
+#admin-evidence-text p {
+    margin: 0 0 0.45em;
+}
 /* 建圖完成後的檢視模式隱藏編輯按鈕；用 class 而非 visible，避免工作按鈕的狀態輪詢把按鈕重新顯示 */
 .mode-hidden {
     display: none !important;
@@ -1270,7 +1277,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
         evidence_values = [asdict(item) for item in query_result.evidence]
         evidence_rows = [
-            [item.rank, item.evidence_id, item.document_id, evidence_page_label(item) or "—", item.chunk_id or "—", item.score]
+            [item.evidence_id, item.document_id, evidence_page_label(item) or "—"]
             for item in query_result.evidence
         ]
         if query_result.evidence:
@@ -1350,28 +1357,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         )
 
     def evidence_markdown(evidence_id: str | None, evidence_values: list[dict[str, object]]) -> str:
-        for item in evidence_values or []:
-            if item.get("evidence_id") == evidence_id:
-                location = (
-                    ("社群報告涵蓋" if item.get("source_type") == "community_report" else "")
-                    + f"第 {'、'.join(str(page) for page in (item.get('pages') or [item['page']]))} 頁"
-                    if item.get("page") is not None
-                    else "GraphRAG 社群報告（無單一 PDF 頁碼）"
-                )
-                identifiers = []
-                if item.get("chunk_id"):
-                    identifiers.append(f"Chunk：`{item['chunk_id']}`")
-                if item.get("text_unit_id"):
-                    identifiers.append(f"Text Unit：`{item['text_unit_id']}`")
-                identifier_text = ("  \n".join(identifiers) + "\n\n") if identifiers else "\n\n"
-                return (
-                    f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
-                    f"章節：{item['section_name']} (`{item['section_id']}`)  \n"
-                    + (f"版本：{item['variant']}  \n" if item.get("variant") else "")
-                    + added_by_line(item.get("added_by"))
-                    + f"{identifier_text}{item['text']}"
-                )
-        return ""
+        item = next((value for value in evidence_values or [] if value.get("evidence_id") == evidence_id), None)
+        return evidence_detail_markdown(item, show_variant=True) if item else ""
 
     def question_set_choices(project_id: str | None) -> list[tuple[str, str]]:
         if not project_id:
@@ -4993,11 +4980,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["number", "str", "str", "number", "str", "number"],
+                    datatype=["str", "str", "str"],
+                    max_height=EVIDENCE_TABLE_MAX_HEIGHT,
                     label="Top Evidence",
                 )
                 query_evidence_selector = gr.Dropdown(label="選取證據全文")
-                query_evidence_detail = gr.Markdown()
+                query_evidence_detail = gr.Markdown(elem_id="admin-evidence-text")
                 query_context = gr.JSON(label="原始 GraphRAG Query Context")
 
             with gr.Accordion("歷史紀錄", open=False):

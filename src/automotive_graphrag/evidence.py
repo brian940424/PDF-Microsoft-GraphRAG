@@ -51,6 +51,39 @@ def added_by_line(added_by: object) -> str:
     return f"來源：{ADDED_BY_LABELS.get(str(added_by), f'程式補入（{added_by}）')}  \n"
 
 
+def evidence_detail_markdown(item: dict[str, object], show_variant: bool = False) -> str:
+    """Full text of one evidence for the portal and the admin query test: heading, a quoted note, the passage.
+
+    The note gathers the section, the heading path from the text unit's first line, who added it and the ids;
+    the passage is laid out by :func:`readable_evidence_body`.
+    """
+    location = (
+        ("社群報告涵蓋" if item.get("source_type") == "community_report" else "")
+        + f"第 {'、'.join(str(page) for page in (item.get('pages') or [item['page']]))} 頁"
+        if item.get("page") is not None
+        else "GraphRAG 社群報告（無單一 PDF 頁碼）"
+    )
+    path, body = split_heading_path(
+        str(item.get("text") or ""), str(item.get("section_path") or ""), str(item.get("section_id") or ""),
+    )
+    notes = [f"章節：{item['section_name']} (`{item['section_id']}`)"]
+    if path:
+        notes.append(f"路徑：{path}")
+    if show_variant and item.get("variant"):
+        notes.append(f"版本：{item['variant']}")
+    if item.get("added_by"):
+        notes.append(added_by_line(item.get("added_by")).rstrip())
+    if item.get("chunk_id"):
+        notes.append(f"Chunk：`{item['chunk_id']}`")
+    if item.get("text_unit_id"):
+        notes.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
+    return (
+        f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
+        + "  \n".join(f"> {note}" for note in notes)
+        + f"\n\n{readable_evidence_body(body)}"
+    )
+
+
 def split_heading_path(text: str, section_path: str = "", section_id: str = "") -> tuple[str, str]:
     """Separate the heading path that indexing puts on a text unit's first line from its body.
 
