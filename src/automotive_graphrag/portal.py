@@ -19,7 +19,7 @@ from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
 from .evaluation.source_scoring import citation_blocks, cited_sources, strip_citations
-from .evidence import added_by_line, evidence_page_label, split_heading_path
+from .evidence import added_by_line, evidence_page_label, readable_evidence_body, split_heading_path
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
@@ -100,6 +100,10 @@ PORTAL_CSS = BASE_CSS + """
 #portal-evidence-text {
     contain: size;
     overflow-y: auto;
+}
+/* 證據原文每行各成一段，段距縮小以免拉得太開 */
+#portal-evidence-text p {
+    margin: 0 0 0.45em;
 }
 #portal-evidence-text .md:empty::before {
     content: "選擇證據後，全文會顯示在這裡。";
@@ -279,7 +283,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 return (
                     f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
                     + "  \n".join(f"> {note}" for note in notes)
-                    + f"\n\n{body}"
+                    + f"\n\n{readable_evidence_body(body)}"
                 )
         return ""
 

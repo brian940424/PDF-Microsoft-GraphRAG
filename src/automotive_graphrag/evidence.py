@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -71,6 +72,91 @@ def split_heading_path(text: str, section_path: str = "", section_id: str = "") 
     if roots and first not in roots:
         return "", text
     return path, body.lstrip("\n")
+
+
+_TOC_ENTRY = re.compile(r"^(?P<title>.*?)\s*\.{3,}\s*(?P<page>\d+)\s*$")
+
+
+def readable_evidence_body(body: str) -> str:
+    """Lay out a text unit for Markdown display: each source line on its own, tables kept whole.
+
+    Indexing keeps PDF lines with single newlines, which Markdown folds into one paragraph.
+    A table of contents (lines ending in dot leaders and a page number) becomes a two-column
+    table, with entries the PDF wrapped over several lines joined back together.
+    """
+    lines = body.splitlines()
+    if sum(1 for line in lines if _TOC_ENTRY.match(line.strip())) >= 3:
+        return _table_of_contents(lines)
+    blocks: list[str] = []
+    table: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            table.append(stripped)
+            continue
+        if table:
+            blocks.append("\n".join(table))
+            table = []
+        if stripped:
+            blocks.append(stripped)
+    if table:
+        blocks.append("\n".join(table))
+    return "\n\n".join(blocks)
+
+
+def _table_of_contents(lines: list[str]) -> str:
+    """Header lines first, then one row per entry; headings without a page number get a row of their own."""
+    header: list[str] = []
+    rows: list[tuple[str, str]] = []
+    pending = ""
+    pending_raw = ""
+
+    def flush_pending() -> None:
+        nonlocal pending
+        if pending:
+            rows.append((pending, ""))
+            pending = ""
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        entry = _TOC_ENTRY.match(stripped)
+        if entry is None:
+            if not rows and not pending and not _wraps(raw):
+                header.append(stripped)
+            elif pending and _wraps(pending_raw):
+                pending = _join_wrapped(pending, stripped)
+                pending_raw = raw
+            else:
+                flush_pending()
+                pending, pending_raw = stripped, raw
+            continue
+        title = entry["title"].strip()
+        if pending and _wraps(pending_raw):
+            title = _join_wrapped(pending, title)
+            pending = ""
+        else:
+            flush_pending()
+        rows.append((title, entry["page"]))
+    flush_pending()
+
+    def cell(title: str) -> str:
+        text = title.replace("|", "\\|")
+        return f"**{text}**" if text.upper() == text and any(ch.isalpha() for ch in text) else text
+
+    table = ["| 項目 | 頁 |", "|---|---|", *(f"| {cell(title)} | {page} |" for title, page in rows)]
+    return "\n\n".join([*header, "\n".join(table)])
+
+
+def _wraps(raw: str) -> bool:
+    """A PDF line that continues on the next one: it ends in a space or a hyphenated word break."""
+    return raw.endswith((" ", "\t")) or raw.rstrip().endswith("-")
+
+
+def _join_wrapped(head: str, tail: str) -> str:
+    head = head.rstrip()
+    return head[:-1] + tail if head.endswith("-") else f"{head} {tail}"
 
 
 def evidence_page_label(evidence: Evidence) -> str | None:
