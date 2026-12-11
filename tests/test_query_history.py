@@ -90,7 +90,7 @@ class QueryHistoryUiTests(unittest.TestCase):
 
         outputs = self.functions["select_query_history"]("L33-SM3E", ids, event)
 
-        question, method, response_type, answer, summary, rows, selector, detail, _, values, group = outputs
+        question, method, response_type, answer, summary, rows, selector, detail, _, values, group, graph = outputs
         self.assertEqual(question, "雨刷不動？")
         self.assertEqual(method["value"], "auto")
         self.assertEqual(response_type["value"], "List of 3-7 Points")
@@ -101,6 +101,10 @@ class QueryHistoryUiTests(unittest.TestCase):
         self.assertIn("來源全文", detail)
         self.assertEqual(values[0]["evidence_id"], "E1")
         self.assertTrue(group.visible)
+        # The query graph (F-82) gets what it needs to draw this answer when opened.
+        self.assertEqual(graph["query_id"], "q1")
+        self.assertEqual(graph["project_id"], "L33-SM3E")
+        self.assertEqual(graph["answer"], "雨刷不動？ 的回答")
 
     def test_cited_evidence_is_listed_first_and_marked(self) -> None:
         evidence = tuple(
@@ -117,7 +121,7 @@ class QueryHistoryUiTests(unittest.TestCase):
         _, ids = self.functions["load_query_history"]("L33-SM3E")
         event = gr.SelectData(None, {"index": [0, 1], "value": "雨刷不動？"})
 
-        _, _, _, answer, summary, rows, selector, detail, _, values, _ = self.functions["select_query_history"](
+        _, _, _, answer, summary, rows, selector, detail, _, values, _, _ = self.functions["select_query_history"](
             "L33-SM3E", ids, event,
         )
 

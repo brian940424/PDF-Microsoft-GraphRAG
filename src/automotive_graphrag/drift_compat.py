@@ -93,6 +93,31 @@ def _filter_engine_model(engine: Any, config: Any) -> Any:
     return engine
 
 
+def _record_primer_reports(engine: Any, sink: list[dict[str, Any]]) -> None:
+    """Keep the community reports DRIFT's primer starts from (F-82 query graph).
+
+    GraphRAG picks them by similarity to the question in ``context_builder.build_context`` and
+    does not report them anywhere, so the stored context would otherwise only hold the reports
+    of the follow-up Local searches.
+    """
+    builder = getattr(engine, "context_builder", None)
+    original = getattr(builder, "build_context", None)
+    if original is None:
+        return
+
+    async def build_context(query: str, *args: Any, **kwargs: Any) -> Any:
+        result = await original(query, *args, **kwargs)
+        try:
+            top_k = result[0]
+            for order, row in enumerate(top_k.to_dict("records"), start=1):
+                sink.append({"id": str(row.get("community_id")), "short_id": str(row.get("short_id")), "order": order})
+        except Exception:  # recording must never break the search
+            pass
+        return result
+
+    builder.build_context = build_context
+
+
 def run_drift_search(
     *,
     root_dir: str | Path,
@@ -112,6 +137,7 @@ def run_drift_search(
     def execute() -> tuple[str, dict[str, Any]]:
         original_factory = query_api.get_drift_search_engine
         collector = LocalContextCollector()
+        primer_reports: list[dict[str, Any]] = []
 
         def compatible_factory(*args: Any, **kwargs: Any) -> Any:
             engine = original_factory(*args, **kwargs)
@@ -121,6 +147,7 @@ def run_drift_search(
             callbacks = getattr(engine, "callbacks", None)
             if isinstance(callbacks, list):
                 callbacks.append(collector)
+            _record_primer_reports(engine, primer_reports)
             return _filter_engine_model(engine, config)
 
         query_api.get_drift_search_engine = compatible_factory
@@ -135,9 +162,10 @@ def run_drift_search(
                 verbose=False,
             )
             answer, context = result
-            if collector.contexts:
-                return str(answer), collector.merged()
-            return str(answer), context if isinstance(context, dict) else {}
+            merged = collector.merged() if collector.contexts else (context if isinstance(context, dict) else {})
+            if primer_reports:
+                merged = {**merged, "drift_primer_reports": primer_reports}
+            return str(answer), merged
         finally:
             query_api.get_drift_search_engine = original_factory
 

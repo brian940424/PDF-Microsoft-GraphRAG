@@ -60,6 +60,7 @@ from .project_archive import export_project as build_project_archive
 from .project_archive import import_project as restore_project_archive
 from .projects import ProjectError, ProjectStore
 from .querying import QueryService
+from .query_graph import build_query_graph, graph_section_update, query_graph_iframe, static_paths as query_graph_static_paths
 from .query_cache import QueryResultCache
 from .semantic_query_cache import read_project_mode, semantic_config, write_project_mode
 from .ui_styles import BASE_CSS
@@ -742,6 +743,7 @@ JOB_STOPPING_LABEL = "停止中…"
 
 def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     os.environ.setdefault("GRAPHRAG_MAX_LOADED_PROJECTS", "1")
+    gr.set_static_paths(query_graph_static_paths())  # scripts of the query graph (F-82)
     store = ProjectStore(project_root or os.environ.get("PROJECTS_ROOT", "projects"))
     connections = ConnectionSettings(store.root)
     documents = DocumentService(store)
@@ -1148,7 +1150,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         hidden = gr.Group(visible=False)
         if not project_id:
-            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
             return
         # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）；
         # Basic／Local 生成回答時逐段顯示，最後再換成完整結果與 Evidence。
@@ -1175,7 +1177,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 shown = len(chunks)
                 yield (
                     "".join(chunks[:shown]), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
-                    *(gr.skip() for _ in range(6)),
+                    *(gr.skip() for _ in range(7)),
                 )
             elif not shown:
                 if method == "agentic":
@@ -1189,7 +1191,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             # overlay would cover the streamed answer until the final result arrives.
             progress(1.0, desc="完成")
         if isinstance(outcome.get("error"), ProjectError):
-            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
             return
         if "error" in outcome:
             raise outcome["error"]
@@ -1277,7 +1279,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             detail_label = "Agentic 搜尋狀態" if query_result.requested_method == "agentic" else "選擇原因"
             summary += f"\n\n**{detail_label}：** {query_result.routing_reason}"
         if query_result.status == "FAILED":
-            return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", {}, [], hidden
+            return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
         # 同前台：被引用的證據排最前、打勾，預設打開第一筆被引用的；選單與全文標題標出（引用段落）
         ordered, evidence_rows = evidence_table_rows(query_result.answer, query_result.evidence)
         cited_ids = {row[1] for row in evidence_rows if row[0]}
@@ -1295,7 +1297,26 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             querying.context_summary(query_result.context),
             evidence_values,
             gr.Group(visible=True),
+            {
+                "project_id": query_result.project_id, "query_id": query_result.query_id,
+                "method": query_result.method, "answer": query_result.answer, "context": query_result.context,
+            },
         )
+
+    def render_query_graph(graph_source: dict | None, evidence_values: list | None) -> str:
+        """Draw the entities, relationships and reports the shown answer used (F-82); only when opened."""
+        if not graph_source:
+            return query_graph_iframe(None)
+        project_id = str(graph_source.get("project_id") or "")
+        try:
+            dataframes, _, _ = GraphIndexManager.instance().get(project_id, store.path_for(project_id))
+            graph = build_query_graph(
+                graph_source.get("answer"), graph_source.get("context"), graph_source.get("method"),
+                dataframes, evidence_values,
+            )
+        except (ProjectError, OSError, ValueError, KeyError) as exc:
+            return f"<p>❌ 無法產生知識圖譜脈絡：{html.escape(str(exc))}</p>"
+        return query_graph_iframe(graph)
 
     def manual_query_history(project_id: str | None) -> list:
         """Manual Q&A records, newest first; untagged legacy records are included."""
@@ -4983,6 +5004,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。")
                 query_evidence_selector = gr.Dropdown(label="選取證據全文")
                 query_evidence_detail = gr.Markdown(elem_id="admin-evidence-text")
+                query_graph_state = gr.State(None)
+                with gr.Accordion("知識圖譜脈絡（實體、關係、社群報告）", open=False, visible=False) as query_graph_accordion:
+                    query_graph_html = gr.HTML()
                 query_context = gr.JSON(label="原始 GraphRAG Query Context")
 
             with gr.Accordion("歷史紀錄", open=False):
@@ -6458,6 +6482,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_context,
                 query_evidence_state,
                 query_evidence_group,
+                query_graph_state,
             ],
         ).then(
             load_query_history,
@@ -6501,7 +6526,16 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_context,
                 query_evidence_state,
                 query_evidence_group,
+                query_graph_state,
             ],
+        )
+        query_graph_accordion.expand(
+            render_query_graph, inputs=[query_graph_state, query_evidence_state], outputs=query_graph_html,
+        )
+        # A new answer closes the graph; it is drawn again only when the user opens it.
+        query_graph_state.change(
+            graph_section_update, inputs=query_graph_state, outputs=[query_graph_accordion, query_graph_html],
+            show_progress="hidden",
         )
         query_evidence_selector.input(
             evidence_markdown,
@@ -6509,7 +6543,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=query_evidence_detail,
         )
         clear_question_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", {}, [], gr.Group(visible=False)),
+            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", {}, [], gr.Group(visible=False), None),
             outputs=[
                 question,
                 query_answer,
@@ -6520,6 +6554,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_context,
                 query_evidence_state,
                 query_evidence_group,
+                query_graph_state,
             ],
         )
         automatic_project_refresh.click(

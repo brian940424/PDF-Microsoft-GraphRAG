@@ -170,4 +170,26 @@ def keep_cited_reports(
         kept.append(row)
     context["reports"] = kept
     context["reports_in_context_count"] = len(reports)
+    context["report_index"] = report_index(reports)
     return context
+
+
+REPORT_INDEX_LIMIT = 200
+
+
+def report_index(reports: list[Any]) -> list[dict[str, Any]]:
+    """Id, title and rank of the highest-ranked reports, so the query graph (F-82) can draw the
+    reports Global search read without storing their full text."""
+
+    def rank(row: dict[str, Any]) -> float:
+        try:
+            return float(row.get("rank") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    rows = [row for row in reports if isinstance(row, dict) and row.get("id") is not None]
+    rows.sort(key=rank, reverse=True)
+    return [
+        {"id": str(row["id"]), "title": str(row.get("title") or ""), "rank": rank(row)}
+        for row in rows[:REPORT_INDEX_LIMIT]
+    ]

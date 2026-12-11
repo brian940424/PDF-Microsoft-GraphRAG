@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import io
 import math
 import os
@@ -20,7 +21,9 @@ from .documents import DocumentService
 from .downloads import stage_downloads
 from .evaluation.source_scoring import strip_citations
 from .evidence import citation_summary, evidence_detail_markdown, evidence_selector_choices, evidence_table_rows
+from .graph_index_cache import GraphIndexManager
 from .projects import Project, ProjectError, ProjectStore
+from .query_graph import build_query_graph, graph_section_update, query_graph_iframe, static_paths as query_graph_static_paths
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
 
@@ -196,6 +199,7 @@ class UserPortalService:
 
 def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     os.environ.setdefault("GRAPHRAG_MAX_LOADED_PROJECTS", "2")
+    gr.set_static_paths(query_graph_static_paths())  # scripts of the query graph (F-82)
     store = ProjectStore(project_root or os.environ.get("PROJECTS_ROOT", "projects"))
     connections = ConnectionSettings(store.root)
     queries = QueryService(store, connection_settings=connections)
@@ -250,7 +254,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         # 依序對應 project_outputs 中 project_header 之後的元件
         def view(header: str, status: str, enabled: bool):
             return (
-                header, status, "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "",
+                header, status, "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", None,
                 gr.Button(interactive=enabled), gr.Button(interactive=enabled),
             )
 
@@ -265,7 +269,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         return view(project_header_text(project), "", True)
 
     def ask(project_id: str | None, question: str, bypass_cache: bool = False, progress=gr.Progress()):
-        empty = ("", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "")
+        empty = ("", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", None)
         yield ("⏳ 正在查詢維修手冊，完成後將顯示回答與 Evidence…", *empty)
         if not project_id:
             yield ("❌ 請先選擇車型／專案", *empty)
@@ -339,7 +343,26 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             *page_view,
             values,
             result.query_id,
+            {
+                "project_id": project_id, "query_id": result.query_id,
+                "method": result.method, "answer": result.answer, "context": getattr(result, "context", {}),
+            },
         )
+
+    def render_graph(graph_source: dict | None, evidence_values: list | None) -> str:
+        """Draw the entities, relationships and reports the answer used (F-82); only when opened."""
+        if not graph_source:
+            return query_graph_iframe(None)
+        project_id = str(graph_source.get("project_id") or "")
+        try:
+            dataframes, _, _ = GraphIndexManager.instance().get(project_id, store.path_for(project_id))
+            graph = build_query_graph(
+                graph_source.get("answer"), graph_source.get("context"), graph_source.get("method"),
+                dataframes, evidence_values,
+            )
+        except (ProjectError, OSError, ValueError, KeyError) as exc:
+            return f"<p>❌ 無法產生知識圖譜脈絡：{html.escape(str(exc))}</p>"
+        return query_graph_iframe(graph)
 
     def save_case(project_id: str | None, query_id: str, note: str):
         if not project_id or not query_id:
@@ -448,6 +471,9 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                         evidence_page_indicator = gr.Markdown(elem_id="portal-evidence-page-indicator")
                         evidence_page_next = gr.Button("下一頁 ▶", visible=False, elem_classes="rounded-button")
                     evidence_page_index = gr.State(0)
+            graph_state = gr.State(None)
+            with gr.Accordion("知識圖譜脈絡（實體、關係、社群報告）", open=False, visible=False) as graph_accordion:
+                graph_html = gr.HTML()
 
         with gr.Accordion("案例紀錄", open=False, elem_classes=["bold-title"]):
             with gr.Group():
@@ -473,12 +499,13 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             *page_outputs,
             evidence_state,
             query_id_state,
+            graph_state,
             ask_button,
             regenerate_button,
         ]
         answer_outputs = [
             status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
-            evidence_state, query_id_state,
+            evidence_state, query_id_state, graph_state,
         ]
         refresh_button.click(
             refreshed_project_dropdown,
@@ -492,6 +519,11 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=project_selector,
         ).then(project_view, inputs=project_selector, outputs=project_outputs)
         project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
+        graph_accordion.expand(render_graph, inputs=[graph_state, evidence_state], outputs=graph_html)
+        # A new answer closes the graph; it is drawn again only when the user opens it.
+        graph_state.change(
+            graph_section_update, inputs=graph_state, outputs=[graph_accordion, graph_html], show_progress="hidden",
+        )
         ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
         regenerate_button.click(
             lambda project_id, prompt, progress=gr.Progress(): (yield from ask(project_id, prompt, True, progress)),

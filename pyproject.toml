@@ -26,6 +26,9 @@ automotive-graphrag-admin = "automotive_graphrag.app:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+automotive_graphrag = ["static/graph/*"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
