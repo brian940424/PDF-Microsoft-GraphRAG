@@ -18,14 +18,17 @@ from .cases import CaseService
 from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
-from .evaluation.source_scoring import citation_blocks, cited_sources, strip_citations
-from .evidence import added_by_line, evidence_page_label, split_heading_path
+from .evaluation.source_scoring import strip_citations
+from .evidence import citation_summary, evidence_detail_markdown, evidence_selector_choices, evidence_table_rows
 from .projects import Project, ProjectError, ProjectStore
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
 
 
-EVIDENCE_COLUMNS = ["Context 順序", "Evidence ID", "來源／文件", "頁碼", "Chunk ID", "Score"]
+# 前台只列使用者對照證據需要的欄位；排序、Chunk ID、Score 屬除錯資訊，留在後台問答測試
+EVIDENCE_COLUMNS = ["回答引用", "Evidence ID", "來源／文件", "頁碼"]
+# 表頭加五列的高度，超過五筆時表格內捲動
+EVIDENCE_TABLE_MAX_HEIGHT = 230
 
 PORTAL_CSS = BASE_CSS + """
 /* 維修問答區開頭的專案說明，與下方問答欄保持距離 */
@@ -98,6 +101,10 @@ PORTAL_CSS = BASE_CSS + """
     contain: size;
     overflow-y: auto;
 }
+/* 證據原文每行各成一段，段距縮小以免拉得太開 */
+#portal-evidence-text p {
+    margin: 0 0 0.45em;
+}
 #portal-evidence-text .md:empty::before {
     content: "選擇證據後，全文會顯示在這裡。";
     color: var(--body-text-color-subdued);
@@ -124,22 +131,6 @@ PORTAL_CSS = BASE_CSS + """
     text-align: center;
 }
 """
-
-
-def citation_summary(answer: str, evidence: list[object]) -> str:
-    """回答引用的來源：對應到的手冊頁碼，以及從回答中拉出的原始引用標記。"""
-    lines = []
-    pages = [
-        f"{item['document_name']} 第 {'、'.join(str(page) for page in item['pages'])} 頁"
-        if item["pages"] else str(item["document_name"])
-        for item in cited_sources(answer, evidence)
-    ]
-    if pages:
-        lines.append(f"**引用頁碼：** {'；'.join(pages)}")
-    blocks = [f"`[{block.strip()}]`" for block in citation_blocks(answer)]
-    if blocks:
-        lines.append(f"**引用標記：** {' '.join(blocks)}")
-    return "  \n".join(lines)
 
 
 def streaming_answer_text(partial: str) -> str:
@@ -252,33 +243,8 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         return evidence_detail(evidence_id, values), *evidence_page_view(project_id, evidence_id, values)
 
     def evidence_detail(evidence_id: str | None, values: list[dict[str, object]]) -> str:
-        for item in values or []:
-            if item.get("evidence_id") == evidence_id:
-                location = (
-                    ("社群報告涵蓋" if item.get("source_type") == "community_report" else "")
-                    + f"第 {'、'.join(str(page) for page in (item.get('pages') or [item['page']]))} 頁"
-                    if item.get("page") is not None
-                    else "GraphRAG 社群報告（無單一 PDF 頁碼）"
-                )
-                path, body = split_heading_path(
-                    str(item.get("text") or ""), str(item.get("section_path") or ""), str(item.get("section_id") or ""),
-                )
-                # Section, heading path and ids sit together in one quoted note above the passage.
-                notes = [f"章節：{item['section_name']} (`{item['section_id']}`)"]
-                if path:
-                    notes.append(f"title：{path}")
-                if item.get("added_by"):
-                    notes.append(added_by_line(item.get("added_by")).rstrip())
-                if item.get("chunk_id"):
-                    notes.append(f"Chunk：`{item['chunk_id']}`")
-                if item.get("text_unit_id"):
-                    notes.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
-                return (
-                    f"### [{item['evidence_id']}] {item['document_id']} — {location}\n\n"
-                    + "  \n".join(f"> {note}" for note in notes)
-                    + f"\n\n{body}"
-                )
-        return ""
+        item = next((value for value in values or [] if value.get("evidence_id") == evidence_id), None)
+        return evidence_detail_markdown(item, cited=bool(item.get("cited"))) if item else ""
 
     def project_view(project_id: str | None):
         # 依序對應 project_outputs 中 project_header 之後的元件
@@ -348,16 +314,12 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         if result.status != "COMPLETED":
             yield (f"❌ 查詢失敗：{result.error}", *empty)
             return
-        values = [asdict(item) for item in result.evidence]
-        rows = [
-            [item.rank, item.evidence_id, item.document_id, evidence_page_label(item) or "—", item.chunk_id or "—", item.score]
-            for item in result.evidence
-        ]
-        selected = result.evidence[0].evidence_id if result.evidence else None
-        selector = gr.Dropdown(
-            choices=[item.evidence_id for item in result.evidence],
-            value=selected,
-        )
+        # 被引用的證據排最前，預設打開第一筆被引用的；選單與全文標題都標出（引用段落）
+        ordered, rows = evidence_table_rows(result.answer, result.evidence)
+        cited_ids = {row[1] for row in rows if row[0]}
+        values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in result.evidence]
+        selected = ordered[0].evidence_id if ordered else None
+        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
         detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
         with gr.Group():
@@ -469,9 +431,11 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["number", "str", "str", "number", "str", "number"],
-                    label="回答採用的 Evidence",
+                    datatype=["str", "str", "str", "str"],
+                    max_height=EVIDENCE_TABLE_MAX_HEIGHT,
+                    label="檢索到的手冊段落",
                 )
+                gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。", elem_id="portal-evidence-note")
                 evidence_selector = gr.Dropdown(label="查看證據全文")
             with gr.Row(equal_height=True, elem_id="portal-evidence-pane"):
                 evidence_markdown = gr.Markdown(container=True, elem_id="portal-evidence-text")

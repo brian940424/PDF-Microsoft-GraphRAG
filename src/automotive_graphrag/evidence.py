@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
 
+from .evaluation.source_scoring import citation_blocks, cited_evidence, cited_sources
 from .projects import ProjectError, ProjectStore
 from .source_metadata import SourceMetadataService
 from .variants import project_variants
@@ -50,6 +52,39 @@ def added_by_line(added_by: object) -> str:
     return f"來源：{ADDED_BY_LABELS.get(str(added_by), f'程式補入（{added_by}）')}  \n"
 
 
+def evidence_detail_markdown(item: dict[str, object], show_variant: bool = False, cited: bool = False) -> str:
+    """Full text of one evidence for the portal and the admin query test: heading, a quoted note, the passage.
+
+    The note gathers the section, the heading path from the text unit's first line, who added it and the ids;
+    the passage is laid out by :func:`readable_evidence_body`. ``cited`` marks a passage the answer cites.
+    """
+    location = (
+        ("社群報告涵蓋" if item.get("source_type") == "community_report" else "")
+        + f"第 {'、'.join(str(page) for page in (item.get('pages') or [item['page']]))} 頁"
+        if item.get("page") is not None
+        else "GraphRAG 社群報告（無單一 PDF 頁碼）"
+    )
+    path, body = split_heading_path(
+        str(item.get("text") or ""), str(item.get("section_path") or ""), str(item.get("section_id") or ""),
+    )
+    notes = [f"章節：{item['section_name']} (`{item['section_id']}`)"]
+    if path:
+        notes.append(f"路徑：{path}")
+    if show_variant and item.get("variant"):
+        notes.append(f"版本：{item['variant']}")
+    if item.get("added_by"):
+        notes.append(added_by_line(item.get("added_by")).rstrip())
+    if item.get("chunk_id"):
+        notes.append(f"Chunk：`{item['chunk_id']}`")
+    if item.get("text_unit_id"):
+        notes.append(f"Text Unit：`{str(item['text_unit_id'])[:8]}…`")
+    return (
+        f"### [{item['evidence_id']}] {item['document_id']} — {location}{'（引用段落）' if cited else ''}\n\n"
+        + "  \n".join(f"> {note}" for note in notes)
+        + f"\n\n{readable_evidence_body(body)}"
+    )
+
+
 def split_heading_path(text: str, section_path: str = "", section_id: str = "") -> tuple[str, str]:
     """Separate the heading path that indexing puts on a text unit's first line from its body.
 
@@ -71,6 +106,133 @@ def split_heading_path(text: str, section_path: str = "", section_id: str = "") 
     if roots and first not in roots:
         return "", text
     return path, body.lstrip("\n")
+
+
+_TOC_ENTRY = re.compile(r"^(?P<title>.*?)\s*\.{3,}\s*(?P<page>\d+)\s*$")
+
+
+def readable_evidence_body(body: str) -> str:
+    """Lay out a text unit for Markdown display: each source line on its own, tables kept whole.
+
+    Indexing keeps PDF lines with single newlines, which Markdown folds into one paragraph.
+    A table of contents (lines ending in dot leaders and a page number) becomes a two-column
+    table, with entries the PDF wrapped over several lines joined back together.
+    """
+    lines = body.splitlines()
+    if sum(1 for line in lines if _TOC_ENTRY.match(line.strip())) >= 3:
+        return _table_of_contents(lines)
+    blocks: list[str] = []
+    table: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            table.append(stripped)
+            continue
+        if table:
+            blocks.append("\n".join(table))
+            table = []
+        if stripped:
+            blocks.append(stripped)
+    if table:
+        blocks.append("\n".join(table))
+    return "\n\n".join(blocks)
+
+
+def _table_of_contents(lines: list[str]) -> str:
+    """Header lines first, then one row per entry; headings without a page number get a row of their own."""
+    header: list[str] = []
+    rows: list[tuple[str, str]] = []
+    pending = ""
+    pending_raw = ""
+
+    def flush_pending() -> None:
+        nonlocal pending
+        if pending:
+            rows.append((pending, ""))
+            pending = ""
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        entry = _TOC_ENTRY.match(stripped)
+        if entry is None:
+            if not rows and not pending and not _wraps(raw):
+                header.append(stripped)
+            elif pending and _wraps(pending_raw):
+                pending = _join_wrapped(pending, stripped)
+                pending_raw = raw
+            else:
+                flush_pending()
+                pending, pending_raw = stripped, raw
+            continue
+        title = entry["title"].strip()
+        if pending and _wraps(pending_raw):
+            title = _join_wrapped(pending, title)
+            pending = ""
+        else:
+            flush_pending()
+        rows.append((title, entry["page"]))
+    flush_pending()
+
+    def cell(title: str) -> str:
+        text = title.replace("|", "\\|")
+        return f"**{text}**" if text.upper() == text and any(ch.isalpha() for ch in text) else text
+
+    table = ["| 項目 | 頁 |", "|---|---|", *(f"| {cell(title)} | {page} |" for title, page in rows)]
+    return "\n\n".join([*header, "\n".join(table)])
+
+
+def _wraps(raw: str) -> bool:
+    """A PDF line that continues on the next one: it ends in a space or a hyphenated word break."""
+    return raw.endswith((" ", "\t")) or raw.rstrip().endswith("-")
+
+
+def _join_wrapped(head: str, tail: str) -> str:
+    head = head.rstrip()
+    return head[:-1] + tail if head.endswith("-") else f"{head} {tail}"
+
+
+def citation_summary(answer: str, evidence: list[object]) -> str:
+    """回答引用的來源：對應到的手冊頁碼，以及引用的證據編號（與下方表格的 Evidence ID 相同）。"""
+    lines = []
+    pages = [
+        f"{item['document_name']} 第 {'、'.join(str(page) for page in item['pages'])} 頁"
+        if item["pages"] else str(item["document_name"])
+        for item in cited_sources(answer, evidence)
+    ]
+    if pages:
+        lines.append(f"**引用頁碼：** {'；'.join(pages)}")
+    cited = [str(item.evidence_id) for item in cited_evidence(answer, evidence)]
+    if cited:
+        lines.append(f"**引用證據：** {' '.join(f'`{evidence_id}`' for evidence_id in cited)}")
+    else:
+        # 引用對不到任何檢索到的段落時，保留原始標記供人工判讀
+        blocks = [f"`[{block.strip()}]`" for block in citation_blocks(answer)]
+        if blocks:
+            lines.append(f"**引用標記：** {' '.join(blocks)}")
+    return "  \n".join(lines)
+
+
+def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
+    """回答引用的證據排在最前並打勾，其餘依檢索順序列在後面；回傳排序後的證據與表格列。"""
+    cited_ids = {item.evidence_id for item in cited_evidence(answer, evidence)}
+    ordered = [item for item in evidence if item.evidence_id in cited_ids]
+    ordered += [item for item in evidence if item.evidence_id not in cited_ids]
+    rows = [
+        ["✓" if item.evidence_id in cited_ids else "", item.evidence_id, item.document_id,
+         evidence_page_label(item) or "—"]
+        for item in ordered
+    ]
+    return ordered, rows
+
+
+def evidence_selector_choices(ordered: list[object], cited_ids: set[str]) -> list[tuple[str, str]]:
+    """證據下拉選單：被引用的在編號後加（引用段落），選項的值仍是 Evidence ID。"""
+    return [
+        (f"{item.evidence_id}（引用段落）" if item.evidence_id in cited_ids else item.evidence_id, item.evidence_id)
+        for item in ordered
+    ]
 
 
 def evidence_page_label(evidence: Evidence) -> str | None:
