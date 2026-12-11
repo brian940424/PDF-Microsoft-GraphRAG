@@ -778,7 +778,7 @@ __SCRIPTS__
   ];
 
   var cy = cytoscape({container: document.getElementById("cy"), elements: graph.elements, style: style,
-    wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 4, boxSelectionEnabled: false});
+    minZoom: 0.05, maxZoom: 4, boxSelectionEnabled: false});
 
   function layout(eles, done) {
     var run = eles.layout({name: "fcose", quality: "default", animate: false, randomize: true,
