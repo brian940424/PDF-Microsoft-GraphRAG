@@ -643,12 +643,9 @@ def _report_members(
     return elements, legend
 
 
-def graph_section_update(graph_source: Mapping[str, Any] | None) -> tuple[Any, str]:
-    """A new answer closes the graph section; Basic answers, which use no graph data, hide it."""
-    import gradio as gr
-
-    method = str((graph_source or {}).get("method") or "").lower()
-    return gr.Accordion(open=False, visible=bool(graph_source) and method != "basic"), ""
+def graph_section_visible(graph_source: Mapping[str, Any] | None) -> bool:
+    """The graph section is shown for every answer except Basic ones, which use no graph data."""
+    return bool(graph_source) and str(graph_source.get("method") or "").lower() != "basic"
 
 
 def _script_url(name: str) -> str:
@@ -718,6 +715,8 @@ __SCRIPTS__
   <input type="search" id="search" list="labels" placeholder="搜尋實體或社群，按 Enter 定位">
   <datalist id="labels"></datalist>
   <button id="fit" type="button">回到全圖</button>
+  <button id="export-svg" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 SVG</button>
+  <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 PNG</button>
   <span id="stats"></span>
 </div>
 <div id="wrap">
@@ -952,6 +951,90 @@ __SCRIPTS__
   search.addEventListener("keydown", function (event) { if (event.key === "Enter") locate(); });
   search.addEventListener("change", locate);
   document.getElementById("fit").addEventListener("click", function () { fit(); drawMinimap(); });
+
+  // ---------- 匯出 ----------
+  // SVG is written here from each element's position and style: the cytoscape-svg plugin is GPLv3.
+  function download(blob, extension) {
+    var stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+    var link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "query-graph-" + (graph.method || "graph") + "-" + stamp + "." + extension;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+  }
+  function xml(text) {
+    return String(text == null ? "" : text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function num(value) { return Math.round(parseFloat(value) * 100) / 100; }
+  function dash(style) { return style === "dashed" ? ' stroke-dasharray="6 4"' : style === "dotted" ? ' stroke-dasharray="2 3"' : ""; }
+  // Rough text width: CJK glyphs are about one em, Latin about 0.6 em.
+  function textWidth(text, size) {
+    var width = 0;
+    for (var i = 0; i < text.length; i++) width += text.charCodeAt(i) > 255 ? size : size * 0.6;
+    return width;
+  }
+  function clipText(text, size, maxWidth) {
+    text = String(text || "");
+    if (textWidth(text, size) <= maxWidth) return text;
+    while (text.length > 1 && textWidth(text + "…", size) > maxWidth) text = text.slice(0, -1);
+    return text + "…";
+  }
+  function exportSvg() {
+    var bb = cy.elements().boundingBox({includeLabels: true}), pad = 24;
+    var box = {x1: bb.x1, y1: bb.y1, x2: bb.x2, y2: bb.y2};
+    var out = [];
+    var labels = [];
+    var areas = cy.nodes().filter(function (n) { return n.isParent() || n.hasClass("report"); })
+      .sort(function (a, b) { return a.ancestors().length - b.ancestors().length; });
+    areas.forEach(function (n) {
+      var b = n.boundingBox({includeLabels: false, includeOverlays: false});
+      var bw = num(n.style("border-width"));
+      out.push('<rect x="' + num(b.x1 + bw / 2) + '" y="' + num(b.y1 + bw / 2) + '" width="' + num(b.w - bw) + '" height="' + num(b.h - bw) +
+        '" rx="8" fill="' + n.style("background-color") + '" fill-opacity="' + num(n.style("background-opacity")) +
+        '" stroke="' + n.style("border-color") + '" stroke-width="' + bw + '"' + dash(n.style("border-style")) +
+        ' opacity="' + num(n.style("opacity")) + '"/>');
+      var size = num(n.style("font-size"));
+      if (n.isParent() || n.style("text-valign") === "top") {
+        labels.push([b.x1 + b.w / 2, b.y1 - 6, size, n.data("label"), "600"]);
+      } else {
+        labels.push([b.x1 + b.w / 2, b.y1 + b.h / 2 + size / 3, size, n.data("label"), "400"]);
+      }
+    });
+    cy.edges().forEach(function (e) {
+      var s = e.source().position(), t = e.target().position();
+      out.push('<line x1="' + num(s.x) + '" y1="' + num(s.y) + '" x2="' + num(t.x) + '" y2="' + num(t.y) +
+        '" stroke="' + e.style("line-color") + '" stroke-width="' + num(e.style("width")) + '" opacity="' + num(e.style("opacity")) + '"/>');
+    });
+    cy.nodes().filter(function (n) { return !n.isParent() && !n.hasClass("report"); }).forEach(function (n) {
+      var p = n.position(), r = n.width() / 2, bw = num(n.style("border-width"));
+      out.push('<circle cx="' + num(p.x) + '" cy="' + num(p.y) + '" r="' + num(r) + '" fill="' + n.style("background-color") +
+        '" fill-opacity="' + num(n.style("background-opacity")) + '"' +
+        (bw ? ' stroke="' + n.style("border-color") + '" stroke-width="' + bw + '"' + dash(n.style("border-style")) : "") +
+        ' opacity="' + num(n.style("opacity")) + '"/>');
+      var size = num(n.style("font-size"));
+      labels.push([p.x, p.y + r + 3 + size, size, clipText(n.data("label"), size, 140), "400"]);
+    });
+    labels.forEach(function (l) {
+      var half = textWidth(String(l[3] || ""), l[2]) / 2;  // SVG text is not wrapped: widen the frame to fit it
+      box.x1 = Math.min(box.x1, l[0] - half); box.x2 = Math.max(box.x2, l[0] + half);
+      box.y1 = Math.min(box.y1, l[1] - l[2]); box.y2 = Math.max(box.y2, l[1] + l[2] / 3);
+      out.push('<text x="' + num(l[0]) + '" y="' + num(l[1]) + '" font-size="' + l[2] + '" font-weight="' + l[4] +
+        '" text-anchor="middle" fill="#1f2937" stroke="#fff" stroke-width="3" paint-order="stroke">' + xml(l[3]) + '</text>');
+    });
+    var w = box.x2 - box.x1 + 2 * pad, h = box.y2 - box.y1 + 2 * pad;
+    var svg = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + num(w) + '" height="' + num(h) + '" viewBox="' +
+      num(box.x1 - pad) + ' ' + num(box.y1 - pad) + ' ' + num(w) + ' ' + num(h) + '" font-family="system-ui, \'Noto Sans TC\', sans-serif">\n' +
+      '<rect x="' + num(box.x1 - pad) + '" y="' + num(box.y1 - pad) + '" width="' + num(w) + '" height="' + num(h) + '" fill="#ffffff"/>\n' +
+      out.join("\n") + "\n</svg>\n";
+    download(new Blob([svg], {type: "image/svg+xml"}), "svg");
+  }
+  function exportPng() {
+    // The whole graph at twice the model scale, so entity and relationship labels are drawn too.
+    download(cy.png({full: true, scale: 2, bg: "#ffffff", output: "blob", maxWidth: 8000, maxHeight: 8000}), "png");
+  }
+  document.getElementById("export-svg").addEventListener("click", exportSvg);
+  document.getElementById("export-png").addEventListener("click", exportPng);
 
   // ---------- 小地圖 ----------
   var mini = document.getElementById("minimap"), ctx = mini.getContext("2d");

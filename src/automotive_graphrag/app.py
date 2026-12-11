@@ -60,10 +60,11 @@ from .project_archive import export_project as build_project_archive
 from .project_archive import import_project as restore_project_archive
 from .projects import ProjectError, ProjectStore
 from .querying import QueryService
-from .query_graph import build_query_graph, graph_section_update, query_graph_iframe, static_paths as query_graph_static_paths
+from .query_graph import build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
 from .query_cache import QueryResultCache
 from .semantic_query_cache import read_project_mode, semantic_config, write_project_mode
 from .ui_styles import BASE_CSS
+from .evidence_pages import evidence_page_view
 from .graph_index_cache import GraphIndexManager
 from .question_generation import GeneratedQuestion, QuestionGenerationService
 from .strategy_questions import DEFAULT_STRATEGY_MIX
@@ -236,10 +237,6 @@ INDEXING_LOG_AUTOSCROLL_JS = """() => {
     }, 100);
 }"""
 APP_CSS = BASE_CSS + """
-/* 問答測試的證據原文每行各成一段，段距縮小以免拉得太開（同前台） */
-#admin-evidence-text p {
-    margin: 0 0 0.45em;
-}
 /* 建圖完成後的檢視模式隱藏編輯按鈕；用 class 而非 visible，避免工作按鈕的狀態輪詢把按鈕重新顯示 */
 .mode-hidden {
     display: none !important;
@@ -1150,7 +1147,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         hidden = gr.Group(visible=False)
         if not project_id:
-            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
+            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", [], hidden, None
             return
         # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）；
         # Basic／Local 生成回答時逐段顯示，最後再換成完整結果與 Evidence。
@@ -1177,7 +1174,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 shown = len(chunks)
                 yield (
                     "".join(chunks[:shown]), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
-                    *(gr.skip() for _ in range(7)),
+                    *(gr.skip() for _ in range(6)),
                 )
             elif not shown:
                 if method == "agentic":
@@ -1191,7 +1188,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             # overlay would cover the streamed answer until the final result arrives.
             progress(1.0, desc="完成")
         if isinstance(outcome.get("error"), ProjectError):
-            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
+            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", [], hidden, None
             return
         if "error" in outcome:
             raise outcome["error"]
@@ -1279,7 +1276,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             detail_label = "Agentic 搜尋狀態" if query_result.requested_method == "agentic" else "選擇原因"
             summary += f"\n\n**{detail_label}：** {query_result.routing_reason}"
         if query_result.status == "FAILED":
-            return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", {}, [], hidden, None
+            return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", [], hidden, None
         # 同前台：被引用的證據排最前、打勾，預設打開第一筆被引用的；選單與全文標題標出（引用段落）
         ordered, evidence_rows = evidence_table_rows(query_result.answer, query_result.evidence)
         cited_ids = {row[1] for row in evidence_rows if row[0]}
@@ -1294,7 +1291,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             evidence_rows,
             selector,
             detail,
-            querying.context_summary(query_result.context),
+            # [停用] 原始 GraphRAG Query Context 已停用（只顯示區塊名稱與筆數，資訊已由知識圖譜脈絡與 Evidence 取代）；恢復時取消註解並補回各回傳值中的 {}
+            # querying.context_summary(query_result.context),
             evidence_values,
             gr.Group(visible=True),
             {
@@ -5003,11 +5001,26 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 )
                 gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。")
                 query_evidence_selector = gr.Dropdown(label="選取證據全文")
-                query_evidence_detail = gr.Markdown(elem_id="admin-evidence-text")
+                # 證據全文與原文 PDF 頁面左右並排，與前台相同（evidence_pages.py）
+                with gr.Row(equal_height=True, elem_classes="evidence-pane"):
+                    query_evidence_detail = gr.Markdown(
+                        container=True, elem_id="admin-evidence-text", elem_classes="evidence-text",
+                    )
+                    with gr.Column():
+                        query_evidence_page = gr.Image(
+                            label="原文 PDF 頁面", type="pil", interactive=False, elem_classes="evidence-page",
+                        )
+                        with gr.Row(elem_classes=["button-row", "evidence-pager"]):
+                            query_evidence_page_prev = gr.Button("◀ 上一頁", visible=False, elem_classes="rounded-button")
+                            query_evidence_page_indicator = gr.Markdown(elem_classes="evidence-page-indicator")
+                            query_evidence_page_next = gr.Button("下一頁 ▶", visible=False, elem_classes="rounded-button")
+                        query_evidence_page_index = gr.State(0)
                 query_graph_state = gr.State(None)
-                with gr.Accordion("知識圖譜脈絡（實體、關係、社群報告）", open=False, visible=False) as query_graph_accordion:
+                with gr.Column(visible=False) as query_graph_section:
+                    gr.Markdown("### 知識圖譜脈絡（實體、關係、社群報告）")
                     query_graph_html = gr.HTML()
-                query_context = gr.JSON(label="原始 GraphRAG Query Context")
+                # [停用] 原始 GraphRAG Query Context 已停用（只顯示區塊名稱與筆數，資訊已由知識圖譜脈絡與 Evidence 取代）；恢復時取消註解並補回各回傳值中的 {}
+                # query_context = gr.JSON(label="原始 GraphRAG Query Context")
 
             with gr.Accordion("歷史紀錄", open=False):
                 query_history_ids = gr.State([])
@@ -6465,7 +6478,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             lambda: ("", "", ""), outputs=[query_reference_answer, query_answer_sources, query_grade_result],
             show_progress="hidden",
         )
-        ask_button.click(
+        ask_done = ask_button.click(
             lambda: ("", "", gr.Group(visible=False), ""),
             outputs=[query_answer, query_summary, query_evidence_group, query_grade_result],
             show_progress="hidden",
@@ -6479,12 +6492,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table,
                 query_evidence_selector,
                 query_evidence_detail,
-                query_context,
+                # query_context,  # [停用]
                 query_evidence_state,
                 query_evidence_group,
                 query_graph_state,
             ],
-        ).then(
+        )
+        ask_done.then(
             load_query_history,
             inputs=query_project,
             outputs=[query_history_table, query_history_ids],
@@ -6511,7 +6525,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=[query_history_table, query_history_ids],
             show_progress="hidden",
         )
-        query_history_table.select(
+        history_loaded = query_history_table.select(
             select_query_history,
             inputs=[query_project, query_history_ids],
             outputs=[
@@ -6523,27 +6537,42 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table,
                 query_evidence_selector,
                 query_evidence_detail,
-                query_context,
+                # query_context,  # [停用]
                 query_evidence_state,
                 query_evidence_group,
                 query_graph_state,
             ],
         )
-        query_graph_accordion.expand(
-            render_query_graph, inputs=[query_graph_state, query_evidence_state], outputs=query_graph_html,
+        # 原文頁面：換答案（Evidence 清單改變）、選別的證據或換頁時才渲染
+        query_page_outputs = [
+            query_evidence_page, query_evidence_page_prev, query_evidence_page_indicator,
+            query_evidence_page_next, query_evidence_page_index,
+        ]
+
+        def query_evidence_page_view(project_id, evidence_id, values, index=0):
+            return evidence_page_view(documents, project_id, evidence_id, values, index)
+
+        query_page_inputs = [query_project, query_evidence_selector, query_evidence_state]
+        query_evidence_selector.input(
+            query_evidence_page_view, inputs=query_page_inputs, outputs=query_page_outputs, show_progress="hidden",
         )
-        # A new answer closes the graph; it is drawn again only when the user opens it.
-        query_graph_state.change(
-            graph_section_update, inputs=query_graph_state, outputs=[query_graph_accordion, query_graph_html],
-            show_progress="hidden",
+        query_evidence_page_prev.click(
+            lambda project_id, evidence_id, values, index: query_evidence_page_view(
+                project_id, evidence_id, values, index - 1),
+            inputs=[*query_page_inputs, query_evidence_page_index], outputs=query_page_outputs,
+        )
+        query_evidence_page_next.click(
+            lambda project_id, evidence_id, values, index: query_evidence_page_view(
+                project_id, evidence_id, values, index + 1),
+            inputs=[*query_page_inputs, query_evidence_page_index], outputs=query_page_outputs,
         )
         query_evidence_selector.input(
             evidence_markdown,
             inputs=[query_evidence_selector, query_evidence_state],
             outputs=query_evidence_detail,
         )
-        clear_question_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", {}, [], gr.Group(visible=False), None),
+        cleared = clear_question_button.click(
+            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", [], gr.Group(visible=False), None),  # [停用] query_context 的 {} 已移除
             outputs=[
                 question,
                 query_answer,
@@ -6551,12 +6580,30 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table,
                 query_evidence_selector,
                 query_evidence_detail,
-                query_context,
+                # query_context,  # [停用]
                 query_evidence_state,
                 query_evidence_group,
                 query_graph_state,
             ],
         )
+
+        # 換答案後更新原文頁面與知識圖譜。明確接在各流程之後：問答以 generator 串流輸出，
+        # 用 gr.State 的 .change 不會觸發。
+        def after_answer(project_id, evidence_id, values, graph_source):
+            visible = graph_section_visible(graph_source)
+            return (
+                *query_evidence_page_view(project_id, evidence_id, values),
+                gr.Column(visible=visible),
+                render_query_graph(graph_source, values) if visible else "",
+            )
+
+        for answer_event in (ask_done, history_loaded, cleared):
+            answer_event.then(
+                after_answer,
+                inputs=[query_project, query_evidence_selector, query_evidence_state, query_graph_state],
+                outputs=[*query_page_outputs, query_graph_section, query_graph_html],
+                show_progress="hidden",
+            )
         automatic_project_refresh.click(
             lambda project_id: gr.Dropdown(choices=question_set_choices(project_id), value=None),
             inputs=automatic_project,

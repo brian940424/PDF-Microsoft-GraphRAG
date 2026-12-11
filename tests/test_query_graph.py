@@ -10,7 +10,7 @@ from automotive_graphrag.global_reports import keep_cited_reports
 from automotive_graphrag.drift_compat import _record_primer_reports
 from automotive_graphrag.query_graph import (
     build_query_graph,
-    graph_section_update,
+    graph_section_visible,
     cited_ids,
     context_records,
     query_graph_iframe,
@@ -165,9 +165,9 @@ class EntityGraphTests(unittest.TestCase):
         self.assertIn("沒有實體", query_graph_iframe(graph))
 
     def test_basic_answers_hide_the_graph_section(self) -> None:
-        self.assertFalse(graph_section_update({"method": "basic"})[0].visible)
-        self.assertTrue(graph_section_update({"method": "local"})[0].visible)
-        self.assertFalse(graph_section_update(None)[0].visible)
+        self.assertFalse(graph_section_visible({"method": "basic"}))
+        self.assertTrue(graph_section_visible({"method": "local"}))
+        self.assertFalse(graph_section_visible(None))
 
 
 class CommunityGraphTests(unittest.TestCase):
@@ -270,6 +270,15 @@ class PageTests(unittest.TestCase):
         frame = query_graph_iframe(graph)
         self.assertTrue(frame.startswith("<iframe"))
         self.assertIn(html.escape("<\\/script>"), frame)
+
+    def test_page_offers_svg_and_png_export_without_extra_scripts(self) -> None:
+        page = render_query_graph_page(build_query_graph("", {"entities": [{"id": "1", "entity": "PAD"}]}, "local", {}, []))
+        self.assertIn('id="export-svg"', page)
+        self.assertIn('id="export-png"', page)
+        # SVG is written by the page itself; the cytoscape-svg plugin is GPLv3 and is not bundled.
+        scripts = re.findall(r'<script src="([^"]+)"', page)
+        self.assertEqual(len(scripts), len(query_graph.SCRIPT_FILES))
+        self.assertFalse(any("svg" in src for src in scripts))
 
     def test_static_scripts_are_present(self) -> None:
         for name in query_graph.SCRIPT_FILES:
