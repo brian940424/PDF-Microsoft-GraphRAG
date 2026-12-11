@@ -50,7 +50,7 @@ from .documents import (
 )
 from .downloads import stage_downloads
 from .evidence import (
-    Evidence, citation_summary, evidence_detail_markdown, evidence_selector_choices,
+    EVIDENCE_COLUMNS, Evidence, citation_summary, evidence_detail_markdown, evidence_id_from_row,
     evidence_table_rows,
 )
 from .ground_truth import GroundTruthService
@@ -200,7 +200,6 @@ VISION_SCOPE_CHOICES = [
 REASONING_EFFORT_CHOICES = [(value, value) for value in ("low", "medium", "high")]
 VISION_REASONING_EFFORT_CHOICES = [(value, value) for value in VISION_REASONING_EFFORT_OPTIONS]
 # 同前台：只列對照證據需要的欄位，Chunk 與 Text Unit 在證據全文的標頭裡
-EVIDENCE_COLUMNS = ["回答引用", "Evidence ID", "來源／文件", "頁碼"]
 # 表頭加五列的高度，超過五筆時表格內捲動
 EVIDENCE_TABLE_MAX_HEIGHT = 230
 SOURCE_COLUMNS = ["PDF", "Page", "Chunk ID", "Section", "Text"]
@@ -1147,7 +1146,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         hidden = gr.Group(visible=False)
         if not project_id:
-            yield "", "❌ 請先選擇已完成建圖的專案", [], gr.Dropdown(choices=[]), "", [], hidden, None
+            yield "", "❌ 請先選擇已完成建圖的專案", [], None, "", [], hidden, None
             return
         # querying.ask 沒有階段回報，改以背景執行緒搭配經過時間推估進度（上限 95%）；
         # Basic／Local 生成回答時逐段顯示，最後再換成完整結果與 Evidence。
@@ -1188,7 +1187,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             # overlay would cover the streamed answer until the final result arrives.
             progress(1.0, desc="完成")
         if isinstance(outcome.get("error"), ProjectError):
-            yield "", f"❌ {outcome['error']}", [], gr.Dropdown(choices=[]), "", [], hidden, None
+            yield "", f"❌ {outcome['error']}", [], None, "", [], hidden, None
             return
         if "error" in outcome:
             raise outcome["error"]
@@ -1276,20 +1275,18 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             detail_label = "Agentic 搜尋狀態" if query_result.requested_method == "agentic" else "選擇原因"
             summary += f"\n\n**{detail_label}：** {query_result.routing_reason}"
         if query_result.status == "FAILED":
-            return "", f"❌ {summary}｜{query_result.error}", [], gr.Dropdown(choices=[]), "", [], hidden, None
-        # 同前台：被引用的證據排最前、打勾，預設打開第一筆被引用的；選單與全文標題標出（引用段落）
-        ordered, evidence_rows = evidence_table_rows(query_result.answer, query_result.evidence)
-        cited_ids = {row[1] for row in evidence_rows if row[0]}
+            return "", f"❌ {summary}｜{query_result.error}", [], None, "", [], hidden, None
+        # 被引用的證據排最前，Evidence ID 標（引用段落），預設打開第一筆；點表格的列即可切換
+        ordered, evidence_rows, cited_ids = evidence_table_rows(query_result.answer, query_result.evidence)
         evidence_values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in query_result.evidence]
         selected = ordered[0].evidence_id if ordered else None
         detail = evidence_markdown(selected, evidence_values) if selected else ""
-        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
         citations = citation_summary(query_result.answer, query_result.evidence)
         return (
             query_result.answer,
             f"✅ {summary}" + (f"\n\n{citations}" if citations else ""),
             evidence_rows,
-            selector,
+            selected,
             detail,
             # [停用] 原始 GraphRAG Query Context 已停用（只顯示區塊名稱與筆數，資訊已由知識圖譜脈絡與 Evidence 取代）；恢復時取消註解並補回各回傳值中的 {}
             # querying.context_summary(query_result.context),
@@ -4995,12 +4992,12 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 query_evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["str", "str", "str", "str"],
+                    datatype=["str", "str", "str"],
                     max_height=EVIDENCE_TABLE_MAX_HEIGHT,
                     label="檢索到的手冊段落",
                 )
-                gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。")
-                query_evidence_selector = gr.Dropdown(label="選取證據全文")
+                gr.Markdown("點選表格中的段落即可查看全文與原文頁面；標「（引用段落）」的是回答直接引用的段落，其餘為檢索到、供模型參考的資料。")
+                query_evidence_selector = gr.State(None)  # 目前選取的 Evidence ID，由點選表格的列設定
                 # 證據全文與原文 PDF 頁面左右並排，與前台相同（evidence_pages.py）
                 with gr.Row(equal_height=True, elem_classes="evidence-pane"):
                     query_evidence_detail = gr.Markdown(
@@ -6553,8 +6550,22 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             return evidence_page_view(documents, project_id, evidence_id, values, index)
 
         query_page_inputs = [query_project, query_evidence_selector, query_evidence_state]
-        query_evidence_selector.input(
-            query_evidence_page_view, inputs=query_page_inputs, outputs=query_page_outputs, show_progress="hidden",
+
+        def select_evidence_row(project_id, values, evt: gr.SelectData):
+            """點選表格的任一格：切換證據全文與原文頁面。"""
+            evidence_id = evidence_id_from_row(getattr(evt, "row_value", None))
+            if not evidence_id:
+                return (gr.skip(),) * (2 + len(query_page_outputs))
+            return (
+                evidence_id, evidence_markdown(evidence_id, values),
+                *query_evidence_page_view(project_id, evidence_id, values),
+            )
+
+        query_evidence_table.select(
+            select_evidence_row,
+            inputs=[query_project, query_evidence_state],
+            outputs=[query_evidence_selector, query_evidence_detail, *query_page_outputs],
+            show_progress="hidden",
         )
         query_evidence_page_prev.click(
             lambda project_id, evidence_id, values, index: query_evidence_page_view(
@@ -6566,13 +6577,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 project_id, evidence_id, values, index + 1),
             inputs=[*query_page_inputs, query_evidence_page_index], outputs=query_page_outputs,
         )
-        query_evidence_selector.input(
-            evidence_markdown,
-            inputs=[query_evidence_selector, query_evidence_state],
-            outputs=query_evidence_detail,
-        )
         cleared = clear_question_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", [], gr.Group(visible=False), None),  # [停用] query_context 的 {} 已移除
+            lambda: ("", "", "", [], None, "", [], gr.Group(visible=False), None),  # [停用] query_context 的 {} 已移除
             outputs=[
                 question,
                 query_answer,

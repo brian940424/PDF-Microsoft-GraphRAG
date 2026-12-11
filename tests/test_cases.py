@@ -6,10 +6,12 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+import gradio as gr
+
 from automotive_graphrag.app import create_app
 from automotive_graphrag.cases import CaseService
 from automotive_graphrag.evaluation.source_scoring import strip_citations
-from automotive_graphrag.evidence import Evidence
+from automotive_graphrag.evidence import Evidence, evidence_id_from_row
 from automotive_graphrag.projects import ProjectError, ProjectStore
 from automotive_graphrag.querying import QueryResult
 from automotive_graphrag.portal import (
@@ -257,10 +259,13 @@ class CaseServiceTests(unittest.TestCase):
             )
 
         evidence = [item("E1", "681", 11), item("E2", "682", 12), item("E3", "737", 49)]
-        ordered, rows = evidence_table_rows("厚度 11.0 mm。[Data: Sources (737)]", evidence)
+        ordered, rows, cited_ids = evidence_table_rows("厚度 11.0 mm。[Data: Sources (737)]", evidence)
 
         self.assertEqual([value.evidence_id for value in ordered], ["E3", "E1", "E2"])
-        self.assertEqual(rows, [["✓", "E3", "BR.pdf", "49"], ["", "E1", "BR.pdf", "11"], ["", "E2", "BR.pdf", "12"]])
+        self.assertEqual(rows, [["E3（引用段落）", "BR.pdf", "49"], ["E1", "BR.pdf", "11"], ["E2", "BR.pdf", "12"]])
+        self.assertEqual(cited_ids, {"E3"})
+        self.assertEqual([evidence_id_from_row(row) for row in rows], ["E3", "E1", "E2"])
+        self.assertIsNone(evidence_id_from_row([]))
 
     def test_portal_ask_lists_cited_evidence_first(self) -> None:
         # 回答處理函式整段跑過一次：表格元件與排序函式同名時曾在查詢後出錯
@@ -287,14 +292,20 @@ class CaseServiceTests(unittest.TestCase):
         )
         with mock.patch.object(portal.UserPortalService, "ask", lambda self, *args, **kwargs: result):
             app = create_portal_app(root)
-            ask = next(block.fn for block in app.fns.values() if getattr(block.fn, "__name__", "") == "ask")
-            *_, outputs = ask("P1", "厚度？", False, progress=lambda *args, **kwargs: None)
+            functions = {getattr(block.fn, "__name__", ""): block.fn for block in app.fns.values()}
+            *_, outputs = functions["ask"]("P1", "厚度？", False, progress=lambda *args, **kwargs: None)
 
         self.assertIn("**引用證據：** `E2`", outputs[0])
-        self.assertEqual(outputs[2], [["✓", "E2", "BR.pdf", "—"], ["", "E1", "BR.pdf", "—"]])
+        self.assertEqual(outputs[2], [["E2（引用段落）", "BR.pdf", "—"], ["E1", "BR.pdf", "—"]])
         self.assertTrue(outputs[4].startswith("### [E2] BR.pdf — GraphRAG 社群報告（無單一 PDF 頁碼）（引用段落）\n"))
-        self.assertEqual(outputs[3].choices, [("E2（引用段落）", "E2"), ("E1", "E1")])
-        self.assertEqual(outputs[3].value, "E2")
+        self.assertEqual(outputs[3], "E2")
+
+        # Clicking a row of the evidence table selects that evidence.
+        values = outputs[-3]
+        click = gr.SelectData(None, {"index": [1, 1], "value": "BR.pdf", "row_value": ["E1", "BR.pdf", "—"]})
+        selected, detail, *_ = functions["select_evidence_row"]("P1", values, click)
+        self.assertEqual(selected, "E1")
+        self.assertTrue(detail.startswith("### [E1] BR.pdf"))
 
     def test_portal_page_load_lists_projects_indexed_after_startup(self) -> None:
         root = self.root / "late-index-portal"

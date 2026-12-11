@@ -96,8 +96,8 @@ class QueryHistoryUiTests(unittest.TestCase):
         self.assertEqual(response_type["value"], "List of 3-7 Points")
         self.assertEqual(answer, "雨刷不動？ 的回答")
         self.assertIn("✅", summary)
-        self.assertEqual(rows[0], ["", "E1", "WW.pdf", "25"])
-        self.assertEqual(selector.value, "E1")
+        self.assertEqual(rows[0], ["E1", "WW.pdf", "25"])
+        self.assertEqual(selector, "E1")
         self.assertIn("來源全文", detail)
         self.assertEqual(values[0]["evidence_id"], "E1")
         self.assertTrue(group.visible)
@@ -127,10 +127,20 @@ class QueryHistoryUiTests(unittest.TestCase):
 
         self.assertIn("[Data: Sources (8)]", answer)  # 後台保留原始引用標記
         self.assertIn("**引用證據：** `E2`", summary)
-        self.assertEqual(rows, [["✓", "E2", "WW.pdf", "26"], ["", "E1", "WW.pdf", "25"]])
-        self.assertEqual(selector.choices, [("E2（引用段落）", "E2"), ("E1", "E1")])
-        self.assertEqual(selector.value, "E2")
+        self.assertEqual(rows, [["E2（引用段落）", "WW.pdf", "26"], ["E1", "WW.pdf", "25"]])
+        self.assertEqual(selector, "E2")
         self.assertTrue(detail.startswith("### [E2] WW.pdf — 第 26 頁（引用段落）\n"))
+
+        # Clicking any cell of a row selects that evidence; the cited label is not part of the id.
+        click = gr.SelectData(None, {"index": [1, 2], "value": "25", "row_value": ["E1", "WW.pdf", "25"]})
+        selected, detail, _image, _prev, caption, _next, _index = self.functions["select_evidence_row"](
+            "L33-SM3E", values, click,
+        )
+        self.assertEqual(selected, "E1")
+        self.assertTrue(detail.startswith("### [E1] WW.pdf — 第 25 頁\n"))
+        self.assertIn("WW.pdf 第 25 頁", caption)
+        click = gr.SelectData(None, {"index": [0, 0], "value": "E2（引用段落）", "row_value": ["E2（引用段落）", "WW.pdf", "26"]})
+        self.assertEqual(self.functions["select_evidence_row"]("L33-SM3E", values, click)[0], "E2")
 
     def test_selecting_missing_row_raises(self) -> None:
         event = gr.SelectData(None, {"index": [0, 0], "value": ""})

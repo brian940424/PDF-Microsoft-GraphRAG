@@ -29,6 +29,13 @@ class ReadableEvidenceBodyTests(unittest.TestCase):
             "REMOVAL\n\n1. Remove the lamp.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nINSTALLATION",
         )
 
+    def test_leading_greater_than_stays_text_not_a_quote(self) -> None:
+        body = "1. PRELIMINARY INSPECTION\n>> GO TO 2.\n  > NG\nA > B stays as is"
+        self.assertEqual(
+            readable_evidence_body(body),
+            "1. PRELIMINARY INSPECTION\n\n\\>> GO TO 2.\n\n\\> NG\n\nA > B stays as is",
+        )
+
     def test_table_of_contents_becomes_a_table_with_wrapped_entries_joined(self) -> None:
         body = (
             "SECTION ACC\nCONTENTS\nBASE AUDIO\nPRECAUTION ........ 2\n"

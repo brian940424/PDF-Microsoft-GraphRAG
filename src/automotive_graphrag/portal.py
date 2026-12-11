@@ -18,7 +18,9 @@ from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
 from .evaluation.source_scoring import strip_citations
-from .evidence import citation_summary, evidence_detail_markdown, evidence_selector_choices, evidence_table_rows
+from .evidence import (
+    EVIDENCE_COLUMNS, citation_summary, evidence_detail_markdown, evidence_id_from_row, evidence_table_rows,
+)
 from .evidence_pages import evidence_page_view as shared_evidence_page_view
 from .evidence_pages import no_evidence_page as shared_no_evidence_page
 from .graph_index_cache import GraphIndexManager
@@ -29,7 +31,6 @@ from .ui_styles import BASE_CSS
 
 
 # 前台只列使用者對照證據需要的欄位；排序、Chunk ID、Score 屬除錯資訊，留在後台問答測試
-EVIDENCE_COLUMNS = ["回答引用", "Evidence ID", "來源／文件", "頁碼"]
 # 表頭加五列的高度，超過五筆時表格內捲動
 EVIDENCE_TABLE_MAX_HEIGHT = 230
 
@@ -189,7 +190,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         # 依序對應 project_outputs 中 project_header 之後的元件
         def view(header: str, status: str, enabled: bool):
             return (
-                header, status, "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", None,
+                header, status, "", [], None, "", *no_evidence_page(), [], "", None,
                 gr.Button(interactive=enabled), gr.Button(interactive=enabled),
             )
 
@@ -204,7 +205,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         return view(project_header_text(project), "", True)
 
     def ask(project_id: str | None, question: str, bypass_cache: bool = False, progress=gr.Progress()):
-        empty = ("", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", None)
+        empty = ("", [], None, "", *no_evidence_page(), [], "", None)
         yield ("⏳ 正在查詢維修手冊，完成後將顯示回答與 Evidence…", *empty)
         if not project_id:
             yield ("❌ 請先選擇車型／專案", *empty)
@@ -253,12 +254,10 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         if result.status != "COMPLETED":
             yield (f"❌ 查詢失敗：{result.error}", *empty)
             return
-        # 被引用的證據排最前，預設打開第一筆被引用的；選單與全文標題都標出（引用段落）
-        ordered, rows = evidence_table_rows(result.answer, result.evidence)
-        cited_ids = {row[1] for row in rows if row[0]}
+        # 被引用的證據排最前、Evidence ID 標（引用段落），預設打開第一筆；點表格的列即可切換
+        ordered, rows, cited_ids = evidence_table_rows(result.answer, result.evidence)
         values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in result.evidence]
         selected = ordered[0].evidence_id if ordered else None
-        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
         detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
         with gr.Group():
@@ -273,7 +272,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             f"{summary}\n\n{citations}" if citations else summary,
             f"{strip_citations(result.answer)}{warning}",
             rows,
-            selector,
+            selected,
             detail,
             *page_view,
             values,
@@ -389,12 +388,16 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["str", "str", "str", "str"],
+                    datatype=["str", "str", "str"],
                     max_height=EVIDENCE_TABLE_MAX_HEIGHT,
                     label="檢索到的手冊段落",
                 )
-                gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。", elem_id="portal-evidence-note")
-                evidence_selector = gr.Dropdown(label="查看證據全文")
+                gr.Markdown(
+                    "點選表格中的段落即可查看全文與原文頁面；標「（引用段落）」的是回答直接引用的段落，"
+                    "其餘為檢索到、供模型參考的資料。",
+                    elem_id="portal-evidence-note",
+                )
+                evidence_selector = gr.State(None)  # 目前選取的 Evidence ID，由點選表格的列設定
             with gr.Row(equal_height=True, elem_id="portal-evidence-pane", elem_classes="evidence-pane"):
                 evidence_markdown = gr.Markdown(
                     container=True, elem_id="portal-evidence-text", elem_classes="evidence-text",
@@ -466,10 +469,18 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=[project_selector, question],
             outputs=answer_outputs,
         )
-        evidence_selector.input(
-            evidence_view,
-            inputs=[project_selector, evidence_selector, evidence_state],
-            outputs=[evidence_markdown, *page_outputs],
+        def select_evidence_row(project_id, values, evt: gr.SelectData):
+            """點選表格的任一格：切換證據全文與原文頁面。"""
+            evidence_id = evidence_id_from_row(getattr(evt, "row_value", None))
+            if not evidence_id:
+                return (gr.skip(),) * (2 + len(page_outputs))
+            return evidence_id, *evidence_view(project_id, evidence_id, values)
+
+        evidence_table.select(
+            select_evidence_row,
+            inputs=[project_selector, evidence_state],
+            outputs=[evidence_selector, evidence_markdown, *page_outputs],
+            show_progress="hidden",
         )
         page_inputs = [project_selector, evidence_selector, evidence_state, evidence_page_index]
         evidence_page_prev.click(
@@ -483,7 +494,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=page_outputs,
         )
         cleared = clear_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", "", None),
+            lambda: ("", "", "", [], None, "", *no_evidence_page(), [], "", "", None),
             outputs=[
                 question, status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
                 evidence_state, query_id_state, case_note, graph_state,
