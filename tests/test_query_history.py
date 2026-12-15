@@ -90,17 +90,21 @@ class QueryHistoryUiTests(unittest.TestCase):
 
         outputs = self.functions["select_query_history"]("L33-SM3E", ids, event)
 
-        question, method, response_type, answer, summary, rows, selector, detail, _, values, group = outputs
+        question, method, response_type, answer, summary, rows, selector, detail, values, group, graph = outputs
         self.assertEqual(question, "雨刷不動？")
         self.assertEqual(method["value"], "auto")
         self.assertEqual(response_type["value"], "List of 3-7 Points")
         self.assertEqual(answer, "雨刷不動？ 的回答")
         self.assertIn("✅", summary)
-        self.assertEqual(rows[0], ["", "E1", "WW.pdf", "25"])
-        self.assertEqual(selector.value, "E1")
+        self.assertEqual(rows[0], ["E1", "WW.pdf", "25"])
+        self.assertEqual(selector, "E1")
         self.assertIn("來源全文", detail)
         self.assertEqual(values[0]["evidence_id"], "E1")
         self.assertTrue(group.visible)
+        # The query graph (F-82) gets what it needs to draw this answer when opened.
+        self.assertEqual(graph["query_id"], "q1")
+        self.assertEqual(graph["project_id"], "L33-SM3E")
+        self.assertEqual(graph["answer"], "雨刷不動？ 的回答")
 
     def test_cited_evidence_is_listed_first_and_marked(self) -> None:
         evidence = tuple(
@@ -117,16 +121,26 @@ class QueryHistoryUiTests(unittest.TestCase):
         _, ids = self.functions["load_query_history"]("L33-SM3E")
         event = gr.SelectData(None, {"index": [0, 1], "value": "雨刷不動？"})
 
-        _, _, _, answer, summary, rows, selector, detail, _, values, _ = self.functions["select_query_history"](
+        _, _, _, answer, summary, rows, selector, detail, values, _, _ = self.functions["select_query_history"](
             "L33-SM3E", ids, event,
         )
 
         self.assertIn("[Data: Sources (8)]", answer)  # 後台保留原始引用標記
         self.assertIn("**引用證據：** `E2`", summary)
-        self.assertEqual(rows, [["✓", "E2", "WW.pdf", "26"], ["", "E1", "WW.pdf", "25"]])
-        self.assertEqual(selector.choices, [("E2（引用段落）", "E2"), ("E1", "E1")])
-        self.assertEqual(selector.value, "E2")
+        self.assertEqual(rows, [["E2（引用段落）", "WW.pdf", "26"], ["E1", "WW.pdf", "25"]])
+        self.assertEqual(selector, "E2")
         self.assertTrue(detail.startswith("### [E2] WW.pdf — 第 26 頁（引用段落）\n"))
+
+        # Clicking any cell of a row selects that evidence; the cited label is not part of the id.
+        click = gr.SelectData(None, {"index": [1, 2], "value": "25", "row_value": ["E1", "WW.pdf", "25"]})
+        selected, detail, _image, _prev, caption, _next, _index = self.functions["select_evidence_row"](
+            "L33-SM3E", values, click,
+        )
+        self.assertEqual(selected, "E1")
+        self.assertTrue(detail.startswith("### [E1] WW.pdf — 第 25 頁\n"))
+        self.assertIn("WW.pdf 第 25 頁", caption)
+        click = gr.SelectData(None, {"index": [0, 0], "value": "E2（引用段落）", "row_value": ["E2（引用段落）", "WW.pdf", "26"]})
+        self.assertEqual(self.functions["select_evidence_row"]("L33-SM3E", values, click)[0], "E2")
 
     def test_selecting_missing_row_raises(self) -> None:
         event = gr.SelectData(None, {"index": [0, 0], "value": ""})
