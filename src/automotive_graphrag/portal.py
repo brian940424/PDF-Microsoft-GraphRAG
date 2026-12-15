@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import io
+import html
 import math
 import os
 import threading
@@ -12,21 +12,25 @@ from dataclasses import asdict
 from pathlib import Path
 
 import gradio as gr
-from PIL import Image
 
 from .cases import CaseService
 from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
 from .evaluation.source_scoring import strip_citations
-from .evidence import citation_summary, evidence_detail_markdown, evidence_selector_choices, evidence_table_rows
+from .evidence import (
+    EVIDENCE_COLUMNS, citation_summary, evidence_detail_markdown, evidence_id_from_row, evidence_table_rows,
+)
+from .evidence_pages import evidence_page_view as shared_evidence_page_view
+from .evidence_pages import no_evidence_page as shared_no_evidence_page
+from .graph_index_cache import GraphIndexManager
 from .projects import Project, ProjectError, ProjectStore
+from .query_graph import build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
 
 
 # 前台只列使用者對照證據需要的欄位；排序、Chunk ID、Score 屬除錯資訊，留在後台問答測試
-EVIDENCE_COLUMNS = ["回答引用", "Evidence ID", "來源／文件", "頁碼"]
 # 表頭加五列的高度，超過五筆時表格內捲動
 EVIDENCE_TABLE_MAX_HEIGHT = 230
 
@@ -91,44 +95,6 @@ PORTAL_CSS = BASE_CSS + """
 /* 回答下方的查詢資訊維持內容高度，剩餘高度留給回答框 */
 #portal-query-summary {
     flex: 0 0 auto !important;
-}
-/* 證據全文與原文頁面兩欄等高：高度由右欄（一張直式 A4 頁面＋換頁列）決定，
-   左欄不撐高（contain: size），全文過長時在框內捲動 */
-#portal-evidence-pane {
-    align-items: stretch !important;
-}
-#portal-evidence-text {
-    contain: size;
-    overflow-y: auto;
-}
-/* 證據原文每行各成一段，段距縮小以免拉得太開 */
-#portal-evidence-text p {
-    margin: 0 0 0.45em;
-}
-#portal-evidence-text .md:empty::before {
-    content: "選擇證據後，全文會顯示在這裡。";
-    color: var(--body-text-color-subdued);
-}
-#portal-evidence-page {
-    aspect-ratio: 210 / 297;
-    height: auto !important;
-}
-#portal-evidence-page img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-}
-#portal-evidence-pager {
-    align-items: center;
-    flex-wrap: nowrap !important;
-}
-#portal-evidence-pager > button {
-    flex: 0 0 auto !important;
-    min-width: 0 !important;
-}
-#portal-evidence-page-indicator {
-    flex: 1 1 auto !important;
-    text-align: center;
 }
 """
 
@@ -196,6 +162,7 @@ class UserPortalService:
 
 def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     os.environ.setdefault("GRAPHRAG_MAX_LOADED_PROJECTS", "2")
+    gr.set_static_paths(query_graph_static_paths())  # scripts of the query graph (F-82)
     store = ProjectStore(project_root or os.environ.get("PROJECTS_ROOT", "projects"))
     connections = ConnectionSettings(store.root)
     queries = QueryService(store, connection_settings=connections)
@@ -204,40 +171,13 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
     documents = DocumentService(store)
 
     def no_evidence_page(message: str = ""):
-        """換頁元件的空白狀態：沒有頁面、不顯示換頁按鈕。"""
-        return None, gr.Button(visible=False), message, gr.Button(visible=False), 0
+        return shared_no_evidence_page(message)
 
     def evidence_page_view(
         project_id: str | None, evidence_id: str | None, values: list[dict[str, object]], index: int = 0,
     ):
         """選取證據所在的原始 PDF 頁面（一次一頁，換頁時才渲染），供與證據文字對照。"""
-        item = next((value for value in values or [] if value.get("evidence_id") == evidence_id), None)
-        if not project_id or item is None:
-            return no_evidence_page()
-        if item.get("page") is None:
-            return no_evidence_page("此證據沒有對應的 PDF 頁面")
-        filename = str(item["document_id"])
-        pages = [int(page) for page in (item.get("pages") or [item["page"]])]
-        index = max(0, min(int(index or 0), len(pages) - 1))
-        page = pages[index]
-        caption = f"{filename} 第 {page} 頁"
-        try:
-            image = Image.open(io.BytesIO(
-                documents.render_page_image(project_id, filename, page, str(item.get("text") or ""))
-            ))
-        except ProjectError as exc:
-            image = None
-            caption = f"{caption}：❌ {exc}"
-        multiple = len(pages) > 1
-        if multiple:
-            caption = f"{caption}（{index + 1} / {len(pages)}）"
-        return (
-            image,
-            gr.Button(visible=multiple, interactive=index > 0),
-            caption,
-            gr.Button(visible=multiple, interactive=index < len(pages) - 1),
-            index,
-        )
+        return shared_evidence_page_view(documents, project_id, evidence_id, values, index)
 
     def evidence_view(project_id: str | None, evidence_id: str | None, values: list[dict[str, object]]):
         return evidence_detail(evidence_id, values), *evidence_page_view(project_id, evidence_id, values)
@@ -250,7 +190,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         # 依序對應 project_outputs 中 project_header 之後的元件
         def view(header: str, status: str, enabled: bool):
             return (
-                header, status, "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "",
+                header, status, "", [], None, "", *no_evidence_page(), [], "", None,
                 gr.Button(interactive=enabled), gr.Button(interactive=enabled),
             )
 
@@ -265,7 +205,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         return view(project_header_text(project), "", True)
 
     def ask(project_id: str | None, question: str, bypass_cache: bool = False, progress=gr.Progress()):
-        empty = ("", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "")
+        empty = ("", [], None, "", *no_evidence_page(), [], "", None)
         yield ("⏳ 正在查詢維修手冊，完成後將顯示回答與 Evidence…", *empty)
         if not project_id:
             yield ("❌ 請先選擇車型／專案", *empty)
@@ -314,12 +254,10 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
         if result.status != "COMPLETED":
             yield (f"❌ 查詢失敗：{result.error}", *empty)
             return
-        # 被引用的證據排最前，預設打開第一筆被引用的；選單與全文標題都標出（引用段落）
-        ordered, rows = evidence_table_rows(result.answer, result.evidence)
-        cited_ids = {row[1] for row in rows if row[0]}
+        # 被引用的證據排最前、Evidence ID 標（引用段落），預設打開第一筆；點表格的列即可切換
+        ordered, rows, cited_ids = evidence_table_rows(result.answer, result.evidence)
         values = [{**asdict(item), "cited": item.evidence_id in cited_ids} for item in result.evidence]
         selected = ordered[0].evidence_id if ordered else None
-        selector = gr.Dropdown(choices=evidence_selector_choices(ordered, cited_ids), value=selected)
         detail, *page_view = evidence_view(project_id, selected, values) if selected else ("", *no_evidence_page())
         warning = "" if result.evidence else "\n\n> ⚠️ 此回答沒有可回連的來源證據，請人工確認。"
         with gr.Group():
@@ -334,12 +272,31 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             f"{summary}\n\n{citations}" if citations else summary,
             f"{strip_citations(result.answer)}{warning}",
             rows,
-            selector,
+            selected,
             detail,
             *page_view,
             values,
             result.query_id,
+            {
+                "project_id": project_id, "query_id": result.query_id,
+                "method": result.method, "answer": result.answer, "context": getattr(result, "context", {}),
+            },
         )
+
+    def render_graph(graph_source: dict | None, evidence_values: list | None) -> str:
+        """Draw the entities, relationships and reports the answer used (F-82); only when opened."""
+        if not graph_source:
+            return query_graph_iframe(None)
+        project_id = str(graph_source.get("project_id") or "")
+        try:
+            dataframes, _, _ = GraphIndexManager.instance().get(project_id, store.path_for(project_id))
+            graph = build_query_graph(
+                graph_source.get("answer"), graph_source.get("context"), graph_source.get("method"),
+                dataframes, evidence_values,
+            )
+        except (ProjectError, OSError, ValueError, KeyError) as exc:
+            return f"<p>❌ 無法產生知識圖譜脈絡：{html.escape(str(exc))}</p>"
+        return query_graph_iframe(graph)
 
     def save_case(project_id: str | None, query_id: str, note: str):
         if not project_id or not query_id:
@@ -431,23 +388,36 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 evidence_table = gr.Dataframe(
                     headers=EVIDENCE_COLUMNS,
                     interactive=False,
-                    datatype=["str", "str", "str", "str"],
+                    datatype=["str", "str", "str"],
                     max_height=EVIDENCE_TABLE_MAX_HEIGHT,
                     label="檢索到的手冊段落",
                 )
-                gr.Markdown("✓ 為回答直接引用的段落，其餘為檢索到、供模型參考的資料。", elem_id="portal-evidence-note")
-                evidence_selector = gr.Dropdown(label="查看證據全文")
-            with gr.Row(equal_height=True, elem_id="portal-evidence-pane"):
-                evidence_markdown = gr.Markdown(container=True, elem_id="portal-evidence-text")
+                gr.Markdown(
+                    "點選表格中的段落即可查看全文與原文頁面；標「（引用段落）」的是回答直接引用的段落，"
+                    "其餘為檢索到、供模型參考的資料。",
+                    elem_id="portal-evidence-note",
+                )
+                evidence_selector = gr.State(None)  # 目前選取的 Evidence ID，由點選表格的列設定
+            with gr.Row(equal_height=True, elem_id="portal-evidence-pane", elem_classes="evidence-pane"):
+                evidence_markdown = gr.Markdown(
+                    container=True, elem_id="portal-evidence-text", elem_classes="evidence-text",
+                )
                 with gr.Column():
                     evidence_page = gr.Image(
                         label="原文 PDF 頁面", type="pil", interactive=False, elem_id="portal-evidence-page",
+                        elem_classes="evidence-page",
                     )
-                    with gr.Row(elem_id="portal-evidence-pager", elem_classes="button-row"):
+                    with gr.Row(elem_id="portal-evidence-pager", elem_classes=["button-row", "evidence-pager"]):
                         evidence_page_prev = gr.Button("◀ 上一頁", visible=False, elem_classes="rounded-button")
-                        evidence_page_indicator = gr.Markdown(elem_id="portal-evidence-page-indicator")
+                        evidence_page_indicator = gr.Markdown(
+                            elem_id="portal-evidence-page-indicator", elem_classes="evidence-page-indicator",
+                        )
                         evidence_page_next = gr.Button("下一頁 ▶", visible=False, elem_classes="rounded-button")
                     evidence_page_index = gr.State(0)
+            graph_state = gr.State(None)
+            with gr.Column(visible=False) as graph_section:
+                gr.Markdown("### 知識圖譜脈絡（實體、關係、社群報告）")
+                graph_html = gr.HTML()
 
         with gr.Accordion("案例紀錄", open=False, elem_classes=["bold-title"]):
             with gr.Group():
@@ -473,12 +443,13 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             *page_outputs,
             evidence_state,
             query_id_state,
+            graph_state,
             ask_button,
             regenerate_button,
         ]
         answer_outputs = [
             status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
-            evidence_state, query_id_state,
+            evidence_state, query_id_state, graph_state,
         ]
         refresh_button.click(
             refreshed_project_dropdown,
@@ -491,17 +462,25 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=project_selector,
             outputs=project_selector,
         ).then(project_view, inputs=project_selector, outputs=project_outputs)
-        project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
-        ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
-        regenerate_button.click(
+        project_changed = project_selector.change(project_view, inputs=project_selector, outputs=project_outputs)
+        asked = ask_button.click(ask, inputs=[project_selector, question], outputs=answer_outputs)
+        regenerated = regenerate_button.click(
             lambda project_id, prompt, progress=gr.Progress(): (yield from ask(project_id, prompt, True, progress)),
             inputs=[project_selector, question],
             outputs=answer_outputs,
         )
-        evidence_selector.input(
-            evidence_view,
-            inputs=[project_selector, evidence_selector, evidence_state],
-            outputs=[evidence_markdown, *page_outputs],
+        def select_evidence_row(project_id, values, evt: gr.SelectData):
+            """點選表格的任一格：切換證據全文與原文頁面。"""
+            evidence_id = evidence_id_from_row(getattr(evt, "row_value", None))
+            if not evidence_id:
+                return (gr.skip(),) * (2 + len(page_outputs))
+            return evidence_id, *evidence_view(project_id, evidence_id, values)
+
+        evidence_table.select(
+            select_evidence_row,
+            inputs=[project_selector, evidence_state],
+            outputs=[evidence_selector, evidence_markdown, *page_outputs],
+            show_progress="hidden",
         )
         page_inputs = [project_selector, evidence_selector, evidence_state, evidence_page_index]
         evidence_page_prev.click(
@@ -514,13 +493,25 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=page_inputs,
             outputs=page_outputs,
         )
-        clear_button.click(
-            lambda: ("", "", "", [], gr.Dropdown(choices=[]), "", *no_evidence_page(), [], "", ""),
+        cleared = clear_button.click(
+            lambda: ("", "", "", [], None, "", *no_evidence_page(), [], "", "", None),
             outputs=[
                 question, status, answer, evidence_table, evidence_selector, evidence_markdown, *page_outputs,
-                evidence_state, query_id_state, case_note,
+                evidence_state, query_id_state, case_note, graph_state,
             ],
         )
+
+        # 換答案後直接畫出知識圖譜（Basic 不顯示）。明確接在各流程之後：問答以 generator 串流輸出，
+        # 用 gr.State 的 .change 不會觸發。
+        def graph_view(graph_source, values):
+            visible = graph_section_visible(graph_source)
+            return gr.Column(visible=visible), render_graph(graph_source, values) if visible else ""
+
+        for answer_event in (project_changed, asked, regenerated, cleared):
+            answer_event.then(
+                graph_view, inputs=[graph_state, evidence_state], outputs=[graph_section, graph_html],
+                show_progress="hidden",
+            )
         save_case_button.click(
             save_case,
             inputs=[project_selector, query_id_state, case_note],

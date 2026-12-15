@@ -132,10 +132,16 @@ def readable_evidence_body(body: str) -> str:
             blocks.append("\n".join(table))
             table = []
         if stripped:
-            blocks.append(stripped)
+            blocks.append(_literal_line(stripped))
     if table:
         blocks.append("\n".join(table))
     return "\n\n".join(blocks)
+
+
+def _literal_line(line: str) -> str:
+    """Keep a source line's leading ">" as text: manuals write flow steps as ">> GO TO 2.",
+    which Markdown would otherwise turn into a quote block."""
+    return "\\" + line if line.startswith(">") else line
 
 
 def _table_of_contents(lines: list[str]) -> str:
@@ -214,25 +220,32 @@ def citation_summary(answer: str, evidence: list[object]) -> str:
     return "  \n".join(lines)
 
 
-def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]]]:
-    """回答引用的證據排在最前並打勾，其餘依檢索順序列在後面；回傳排序後的證據與表格列。"""
+EVIDENCE_COLUMNS = ["Evidence ID", "來源／文件", "頁碼"]
+CITED_LABEL = "（引用段落）"
+
+
+def evidence_table_rows(answer: str, evidence: list[object]) -> tuple[list[object], list[list[object]], set[str]]:
+    """回答引用的證據排在最前，Evidence ID 後標（引用段落），其餘依檢索順序列在後面。
+
+    回傳排序後的證據、表格列與被引用的 Evidence ID。
+    """
     cited_ids = {item.evidence_id for item in cited_evidence(answer, evidence)}
     ordered = [item for item in evidence if item.evidence_id in cited_ids]
     ordered += [item for item in evidence if item.evidence_id not in cited_ids]
     rows = [
-        ["✓" if item.evidence_id in cited_ids else "", item.evidence_id, item.document_id,
+        [item.evidence_id + (CITED_LABEL if item.evidence_id in cited_ids else ""), item.document_id,
          evidence_page_label(item) or "—"]
         for item in ordered
     ]
-    return ordered, rows
+    return ordered, rows, cited_ids
 
 
-def evidence_selector_choices(ordered: list[object], cited_ids: set[str]) -> list[tuple[str, str]]:
-    """證據下拉選單：被引用的在編號後加（引用段落），選項的值仍是 Evidence ID。"""
-    return [
-        (f"{item.evidence_id}（引用段落）" if item.evidence_id in cited_ids else item.evidence_id, item.evidence_id)
-        for item in ordered
-    ]
+def evidence_id_from_row(row: object) -> str | None:
+    """點選表格某一列時的 Evidence ID（第一欄去掉（引用段落））。"""
+    if not isinstance(row, (list, tuple)) or not row:
+        return None
+    match = re.match(r"E\d+", str(row[0]))
+    return match.group(0) if match else None
 
 
 def evidence_page_label(evidence: Evidence) -> str | None:
