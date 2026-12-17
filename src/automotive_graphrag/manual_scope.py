@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-MANUAL_SCOPE_VERSION = 1
-"""Part of the query cache key: cached Basic answers from before F-84 method 2 are not reused."""
+MANUAL_SCOPE_VERSION = 2
+"""Part of the query cache key: cached answers from before F-84 method 2 are not reused (v2: DRIFT too)."""
 MIN_NAMED_MANUALS = 2
 """Fewer named manuals are not searched one by one: a single code is often a word of the question
 ("REAR DEF" in Q0028 is the defogger, not the DEF manual), and Basic already searches all."""

@@ -162,6 +162,7 @@ def _execute_graph_query(
     cross_reference_report: dict[str, Any] = {}
     adjacent_report: dict[str, Any] = {}
     manual_scope_report: dict[str, Any] = {}
+    drift_passage_report: dict[str, Any] = {}
     local_ranking_report: dict[str, Any] = {}
     install_litellm_recorder(llm_calls)
     original_resolver = cli_query._resolve_output_files
@@ -262,7 +263,16 @@ def _execute_graph_query(
                             ]
         elif method == "drift":
             from .drift_compat import run_drift_search
+            from .drift_passages import install_drift_passages
 
+            try:
+                # F-84 methods 1 and 2 for DRIFT's follow-up Local searches.
+                install_drift_passages(
+                    question, root_dir, drift_passage_report,
+                    preloaded_dataframes.get("text_units") if preloaded_dataframes is not None else None,
+                )
+            except Exception as exc:  # the patch must never block an answer
+                drift_passage_report["error"] = str(exc)
             answer, context = run_drift_search(
                 root_dir=root_dir,
                 query=question,
@@ -341,6 +351,10 @@ def _execute_graph_query(
         reset_capture_basic_retrieval()
         reset_two_stage_basic()
         reset_local_ranking()
+        if method == "drift":
+            from .drift_passages import reset_drift_passages
+
+            reset_drift_passages()
         llm_usage._recorder_target = previous_recorder_target
     serialized = QueryService._serialize_context(context)
     if method == "global" and isinstance(serialized, dict):
@@ -357,6 +371,10 @@ def _execute_graph_query(
         serialized["variant_selection"] = variant_report
     if cross_reference_report and isinstance(serialized, dict):
         serialized["cross_references"] = cross_reference_report
+    if drift_passage_report and isinstance(serialized, dict):
+        from .drift_passages import summarize
+
+        serialized["drift_passages"] = summarize(drift_passage_report)
     if manual_scope_report and isinstance(serialized, dict):
         serialized["manual_scope"] = manual_scope_report
     if adjacent_report and isinstance(serialized, dict):
