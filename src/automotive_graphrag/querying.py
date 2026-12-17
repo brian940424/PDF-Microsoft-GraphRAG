@@ -28,6 +28,7 @@ from .query_worker_pool import QueryWorkerPool, WorkerDied, pool_enabled
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .adjacent_passages import ADJACENT_PASSAGES_VERSION
 from .manual_scope import MANUAL_SCOPE_VERSION
+from .value_check import check_answer_values
 from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
 from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
@@ -529,6 +530,14 @@ class QueryService:
             else:
                 if added:
                     execution_metadata["duplicate_citations"] = added
+            try:
+                # Record answer values and codes the sources do not hold; the answer is unchanged (F-84).
+                value_report = check_answer_values(prompt, answer, evidence, project_path / "source")
+            except Exception as exc:  # the check must never fail an answer
+                execution_metadata["value_check_error"] = str(exc)
+            else:
+                if value_report:
+                    execution_metadata["value_check"] = value_report
         if result.returncode == 0 and not answer:
             error = "GraphRAG 未回傳回答"
         query_result = QueryResult(
