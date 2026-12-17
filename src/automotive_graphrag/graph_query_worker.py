@@ -21,6 +21,7 @@ from .global_reports import community_manual_pages, keep_cited_reports, label_re
 from .global_sources import ground_global_answer
 from .llm_usage import install_litellm_recorder
 from .local_ranking import install_local_ranking, reset_local_ranking, text_unit_similarity
+from .manual_scope import add_duplicate_notes, add_named_manual_passages
 from .variants import select_basic_context
 from .querying import QueryService
 
@@ -160,6 +161,7 @@ def _execute_graph_query(
     extraction_report: dict[str, Any] = {}
     cross_reference_report: dict[str, Any] = {}
     adjacent_report: dict[str, Any] = {}
+    manual_scope_report: dict[str, Any] = {}
     local_ranking_report: dict[str, Any] = {}
     install_litellm_recorder(llm_calls)
     original_resolver = cli_query._resolve_output_files
@@ -283,6 +285,16 @@ def _execute_graph_query(
                     reference_report = {"error": str(exc)}
                 if reference_report:
                     cross_reference_report.update(reference_report)
+                scope_question = f"{query}\n{retrieval_query}"
+                try:
+                    # Every manual the question names gets its own closest passages (F-84 method 2).
+                    result, named_report = add_named_manual_passages(
+                        result, scope_question, retrieval.get("vector"), root_dir, preloaded_text_units,
+                    )
+                except Exception as exc:  # searching named manuals must never block an answer
+                    named_report = {"error": str(exc)}
+                if named_report:
+                    manual_scope_report["named_manual_search"] = named_report
                 try:
                     # A rewritten retrieval query carries variant names of a question in another language.
                     selected, report = select_basic_context(
@@ -305,6 +317,13 @@ def _execute_graph_query(
                     following_report = {"error": str(exc)}
                 if following_report:
                     adjacent_report.update(following_report)
+                try:
+                    # Last, so every passage in the final context is checked (F-84 method 2).
+                    selected, notes_report = add_duplicate_notes(selected, scope_question, root_dir, preloaded_text_units)
+                except Exception as exc:  # duplicate notes must never block an answer
+                    notes_report = {"error": str(exc)}
+                if notes_report:
+                    manual_scope_report["duplicate_notes"] = notes_report
                 return selected
 
             install_two_stage_basic(select_variants, extraction_report)  # qualifier revision off: SM3E Q2 rerun 2026-11-20 scored lower (F-56)
@@ -338,6 +357,8 @@ def _execute_graph_query(
         serialized["variant_selection"] = variant_report
     if cross_reference_report and isinstance(serialized, dict):
         serialized["cross_references"] = cross_reference_report
+    if manual_scope_report and isinstance(serialized, dict):
+        serialized["manual_scope"] = manual_scope_report
     if adjacent_report and isinstance(serialized, dict):
         serialized["adjacent_passages"] = adjacent_report
     if local_ranking_report and isinstance(serialized, dict):

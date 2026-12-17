@@ -27,6 +27,7 @@ from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .query_worker_pool import QueryWorkerPool, WorkerDied, pool_enabled
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .adjacent_passages import ADJACENT_PASSAGES_VERSION
+from .manual_scope import MANUAL_SCOPE_VERSION
 from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
 from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
@@ -245,6 +246,7 @@ class QueryService:
                     "answer_prompt_version": ANSWER_PROMPT_VERSION,
                     "local_ranking_version": LOCAL_RANKING_VERSION,
                     "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
+                    "manual_scope_version": MANUAL_SCOPE_VERSION,
                     "entity_citation_version": ENTITY_CITATION_VERSION,
                     **global_prefilter_scope,
                 },
@@ -297,6 +299,7 @@ class QueryService:
                     "answer_prompt_version": ANSWER_PROMPT_VERSION,
                     "local_ranking_version": LOCAL_RANKING_VERSION,
                     "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
+                    "manual_scope_version": MANUAL_SCOPE_VERSION,
                     "entity_citation_version": ENTITY_CITATION_VERSION,
                     "strategy_params": dict(global_prefilter_scope), "portal_defaults": portal_defaults,
                     "safety_filter_version": 1,
