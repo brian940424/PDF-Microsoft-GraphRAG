@@ -21,6 +21,7 @@ from typing import Callable, Sequence
 
 import yaml
 
+from .adjacent_passages import ADJACENT_PASSAGES_VERSION
 from .agentic_search import AgenticSearch
 from .automatic_evaluation import (
     AutomaticEvaluationService,
@@ -2009,6 +2010,7 @@ class RetrievalExperimentService:
                 "reasoning_effort": self.connections.reasoning_effort_for(model, reasoning_effort),
                 "answer_prompt_version": ANSWER_PROMPT_VERSION,
                 "local_ranking_version": LOCAL_RANKING_VERSION,
+                "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
                 "settings_sha256": hashlib.sha256(
                     json.dumps(settings, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
                 ).hexdigest(),
@@ -2049,6 +2051,7 @@ class RetrievalExperimentService:
                 "settings_sha256": hashlib.sha256(json.dumps(settings, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest(),
                 "answer_prompt_version": ANSWER_PROMPT_VERSION,
                 "local_ranking_version": LOCAL_RANKING_VERSION,
+                "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
                 "strategy_params": {
                     **selected_parameters,
                     **({"global_report_prefilter_version": GLOBAL_REPORT_PREFILTER_VERSION, "global_source_rewrite_version": GLOBAL_SOURCE_REWRITE_VERSION} if method == "global" else {}),
