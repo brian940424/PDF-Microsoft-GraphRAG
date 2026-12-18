@@ -22,6 +22,7 @@ import yaml
 from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .documents import INDEXED_DOCUMENTS_FILE, SECTIONING_FORMAT_VERSION
+from .page_headers import PageHeaders, project_page_headers
 from .projects import ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path
 from .chunk_context import contextualize_records
 from .graph_extraction import configure_graph_extraction
@@ -427,7 +428,8 @@ class IndexingService:
         os.close(handle)
         try:
             records = IndexingService.graph_input_records(
-                [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
+                [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()],
+                project_page_headers(project_path),
             )
             with open(temporary_name, "w", encoding="utf-8") as target:
                 target.writelines(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n" for record in records)
@@ -437,13 +439,25 @@ class IndexingService:
                 os.unlink(temporary_name)
 
     @staticmethod
-    def graph_input_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Processed page records as GraphRAG input: continuation pages merged, heading context added."""
-        return contextualize_records(IndexingService._merge_continuation_records(records))
+    def graph_input_records(
+        records: list[dict[str, Any]], page_headers: PageHeaders | None = None,
+    ) -> list[dict[str, Any]]:
+        """Processed page records as GraphRAG input: continuation pages merged, heading context added.
+
+        `page_headers` are the PDF running headers (`project_page_headers`) that give each page its path.
+        """
+        return contextualize_records(IndexingService._merge_continuation_records(records, page_headers), page_headers)
 
     @staticmethod
-    def _merge_continuation_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Coalesce one neighboring page when its first chunk continues the same section."""
+    def _merge_continuation_records(
+        records: list[dict[str, Any]], page_headers: PageHeaders | None = None,
+    ) -> list[dict[str, Any]]:
+        """Coalesce one neighboring page when its first chunk continues the same section.
+
+        With `page_headers`, pages whose running headers show another topic, or a contents page
+        next to a body page, are never coalesced: the merged record would take the first page's
+        path (yanlin CHG p.2-3: the SRS warning of p.3 was labeled CONTENTS).
+        """
         merged: list[dict[str, Any]] = []
         for record in records:
             # Copy: a merge appends to the previous record, which must not alter the caller's list.
@@ -468,6 +482,7 @@ class IndexingService:
                 == str(previous.get("section_name", "")).strip()
                 and first_line != str(record.get("section_name", "")).strip()
                 and len(previous_pages) < IndexingService.MAX_CONTINUATION_PAGES
+                and IndexingService._same_printed_section(page_headers, record.get("document_id"), previous_pages[-1], page)
             )
             if not continues_section:
                 merged.append(record)
@@ -477,6 +492,19 @@ class IndexingService:
             page_labels = ", ".join(str(item) for item in previous["pages"])
             previous["title"] = f'{record.get("document_id", "")} - Pages {page_labels} - {previous.get("section_name", "")}'
         return merged
+
+    @staticmethod
+    def _same_printed_section(page_headers: PageHeaders | None, document_id: Any, first: Any, second: Any) -> bool:
+        """False when the running headers of two pages show different topics or a contents/body boundary."""
+        if not page_headers:
+            return True
+        headers = page_headers.get(str(document_id), {})
+        left, right = headers.get(first), headers.get(second)
+        if left is None or right is None:
+            return True
+        if left.toc != right.toc:
+            return False
+        return not (left.topic and right.topic and left.topic != right.topic)
 
     @staticmethod
     def _first_nonempty_line(text: str) -> str:
@@ -507,8 +535,20 @@ class IndexingService:
         current_records = [json.loads(line) for line in indexed.read_text(encoding="utf-8").splitlines() if line.strip()]
         source_records = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
         legacy_records = IndexingService._merge_continuation_records(source_records)
-        # A graph built before heading context (F-65) stays usable; the next rebuild adds the context.
-        return current_records not in (IndexingService.graph_input_records(source_records), legacy_records)
+        # A graph built before heading context (F-65) or before running-header paths (F-84 method 3)
+        # stays usable; the next rebuild adds them. Marking it stale would block every query until
+        # then. The checks that do not read the PDFs come first.
+        current = IndexingService._without_context_version(current_records)
+        if current == IndexingService._without_context_version(legacy_records):
+            return False
+        if current == IndexingService._without_context_version(IndexingService.graph_input_records(source_records)):
+            return False
+        expected = IndexingService.graph_input_records(source_records, project_page_headers(project_path))
+        return current != IndexingService._without_context_version(expected)
+
+    @staticmethod
+    def _without_context_version(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{key: value for key, value in record.items() if key != "chunk_context_version"} for record in records]
 
     @staticmethod
     def _configure_graph_extraction(settings_path: Path) -> None:

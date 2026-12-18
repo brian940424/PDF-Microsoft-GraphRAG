@@ -272,8 +272,12 @@ def earliest_equivalent_pages(
 
 
 def with_variant_prefix(text: str, variant: str) -> str:
-    """Show the variant tag to the answer model at the start of a source text."""
-    if not variant or text.lstrip().startswith(f"[{variant}]"):
+    """Show the variant tag to the answer model at the start of a source text.
+
+    A passage whose path line already names it (``CO [QR25DE] > ...``, F-84 method 3) is unchanged.
+    """
+    tag = f"[{variant}]"
+    if not variant or text.lstrip().startswith(tag) or tag in text.lstrip().split("\n", 1)[0]:
         return text
     return f"[{variant}] {text}"
 
