@@ -15,16 +15,27 @@ starts at the ``C1155`` detection table without its ``C1155 BR FLUID LEVEL LOW``
 so the trail kept the previous code and C1155 steps were labeled ``C1154 PNP SWITCH`` (F-69).
 A DTC detection table (``| DTC | Display item | ...``) whose codes are not in the trail
 therefore starts a new code: the page is cut there and the trail restarts at the code.
+
+With the PDF running headers (`page_headers`, F-84 method 3), a page's path starts from what
+the page itself prints: ``CO [QR25DE] > PRECAUTION > PRECAUTIONS > <headings on the page>``.
+The trail restarts when the printed topic changes, so a page whose transcription lost its topic
+heading no longer carries the previous topic (BRC p.127 STEERING ANGLE SENSOR was labeled
+YAW RATE, F-71), and a table of contents page is labeled ``CONTENTS`` without feeding its
+entries to the trail (DLK p.6 carried ``UNIT DISASSEMBLY AND ASSEMBLY . 229``).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from .page_headers import PageHeader
 from .sectioning import looks_like_section_heading
 
-CHUNK_CONTEXT_VERSION = 2
+CHUNK_CONTEXT_VERSION = 3
+CONTENTS = "CONTENTS"
 # Pages at or below this size stay whole; the retrieval probe showed a heading prefix is enough.
 SPLIT_MIN_CHARS = 2500
 # Row groups and heading segments aim for this size.
@@ -241,7 +252,38 @@ def _split_page(lines: list[str], headings: dict[int, str]) -> list[list[str]]:
     return [segment for segment in result if any(line.strip() for line in segment)]
 
 
-def _context(record: dict[str, Any], trail: list[str]) -> str:
+def _record_header(record: dict[str, Any], page_headers: Mapping[str, Mapping[int, PageHeader]] | None) -> PageHeader | None:
+    """The running header of a record's first page, when the PDF prints one."""
+    if not page_headers:
+        return None
+    pages = record.get("pages") or [record.get("page")]
+    page = pages[0] if pages else None
+    header = page_headers.get(str(record.get("document_id", "")), {}).get(page) if isinstance(page, int) else None
+    if header is None or not (header.topic or header.chapter or header.toc):
+        return None
+    return header
+
+
+def _header_path(record: dict[str, Any], header: PageHeader) -> list[str]:
+    """``CO [QR25DE]``, chapter, topic: the path the page prints."""
+    code = Path(str(record.get("document_id") or "")).stem or str(record.get("section_path") or "").split(" > ")[0]
+    first = f"{code} [{header.variant}]" if header.variant else code
+    if header.toc:
+        return [first, CONTENTS]
+    path = [first]
+    for part in (header.chapter, header.topic):
+        if part and part.casefold() not in {item.casefold() for item in path}:
+            path.append(part)
+    return path
+
+
+def _context(record: dict[str, Any], trail: list[str], header: PageHeader | None = None) -> str:
+    if header is not None:
+        path = _header_path(record, header)
+        if header.toc:
+            return " > ".join(path)
+        seen = {part.casefold() for part in path}
+        return " > ".join([*path, *(item for item in trail if item.casefold() not in seen)])
     path = [part.strip() for part in str(record.get("section_path") or record.get("document_id") or "").split(" > ")]
     path = [part for part in path if part]
     seen = {part.casefold() for part in path}
@@ -251,14 +293,49 @@ def _context(record: dict[str, Any], trail: list[str]) -> str:
     return " > ".join(path + extra)
 
 
-def contextualize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Prefix heading context and split oversized pages; records keep their page and chunk ids."""
+def _contents_records(record: dict[str, Any], context: str) -> list[dict[str, Any]]:
+    """A contents page in pieces of about `TARGET_CHARS`, each labeled with `context`."""
+    pieces: list[list[str]] = [[]]
+    for line in str(record.get("text", "")).splitlines():
+        if pieces[-1] and sum(len(item) + 1 for item in pieces[-1]) + len(line) > TARGET_CHARS:
+            pieces.append([])
+        pieces[-1].append(line)
+    bodies = [body for body in ("\n".join(piece).strip() for piece in pieces) if body] or [""]
+    output = []
+    for number, body in enumerate(bodies, start=1):
+        item = dict(record)
+        if len(bodies) > 1:
+            item["id"] = f'{record.get("id")}-c{number:02d}'
+        item["text"] = f"{context}\n\n{body}" if body else context
+        item["chunk_context_version"] = CHUNK_CONTEXT_VERSION
+        output.append(item)
+    return output
+
+
+def contextualize_records(
+    records: list[dict[str, Any]], page_headers: Mapping[str, Mapping[int, PageHeader]] | None = None,
+) -> list[dict[str, Any]]:
+    """Prefix heading context and split oversized pages; records keep their page and chunk ids.
+
+    `page_headers` ({PDF filename: {page: header}}) gives each page the path its running header
+    prints; without it, or for a page without a header, the transcription's headings are used.
+    """
     output: list[dict[str, Any]] = []
     trails: dict[str, _Trail] = {}
+    topics: dict[str, str] = {}
     for record in records:
         text = str(record.get("text", ""))
         document = str(record.get("document_id", ""))
+        header = _record_header(record, page_headers)
+        if header is not None and (header.toc or (header.topic and header.topic != topics.get(document))):
+            # A new printed topic (or a contents page) ends the headings carried from earlier pages.
+            trails[document] = _Trail()
+            topics[document] = "" if header.toc else header.topic
         trail = trails.setdefault(document, _Trail())
+        if header is not None and header.toc:
+            # Contents entries are not headings of the pages that follow.
+            output.extend(_contents_records(record, _context(record, [], header)))
+            continue
         lines = text.splitlines()
         segments: list[list[str]] = []
         for part in _cut_at(lines, _page_cuts(lines, trail.items)):
@@ -285,11 +362,11 @@ def contextualize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]
                     trail.heading(value, headings[offset])
                     continue
                 if opening:
-                    context = _context(record, trail.items)
+                    context = _context(record, trail.items, header)
                     opening = False
                 trail.body()
             if opening:
-                context = _context(record, trail.items)
+                context = _context(record, trail.items, header)
             pieces.append((context, "\n".join(segment).strip()))
         for number, (context, body) in enumerate(pieces, start=1):
             item = dict(record)

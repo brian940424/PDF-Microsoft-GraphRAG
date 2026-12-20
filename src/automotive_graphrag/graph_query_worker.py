@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
+from .adjacent_passages import add_following_passages
 from .answer_extraction import install_two_stage_basic, reset_two_stage_basic
 from .cross_references import capture_basic_retrieval, follow_references, reset_capture_basic_retrieval
 from .global_prefilter import DEFAULT_GLOBAL_REPORT_TOP_N, prefilter_reports
@@ -20,6 +21,7 @@ from .global_reports import community_manual_pages, keep_cited_reports, label_re
 from .global_sources import ground_global_answer
 from .llm_usage import install_litellm_recorder
 from .local_ranking import install_local_ranking, reset_local_ranking, text_unit_similarity
+from .manual_scope import add_duplicate_notes, add_named_manual_passages
 from .variants import select_basic_context
 from .querying import QueryService
 
@@ -158,6 +160,9 @@ def _execute_graph_query(
     variant_report: dict[str, Any] = {}
     extraction_report: dict[str, Any] = {}
     cross_reference_report: dict[str, Any] = {}
+    adjacent_report: dict[str, Any] = {}
+    manual_scope_report: dict[str, Any] = {}
+    drift_passage_report: dict[str, Any] = {}
     local_ranking_report: dict[str, Any] = {}
     install_litellm_recorder(llm_calls)
     original_resolver = cli_query._resolve_output_files
@@ -258,7 +263,16 @@ def _execute_graph_query(
                             ]
         elif method == "drift":
             from .drift_compat import run_drift_search
+            from .drift_passages import install_drift_passages
 
+            try:
+                # F-84 methods 1 and 2 for DRIFT's follow-up Local searches.
+                install_drift_passages(
+                    question, root_dir, drift_passage_report,
+                    preloaded_dataframes.get("text_units") if preloaded_dataframes is not None else None,
+                )
+            except Exception as exc:  # the patch must never block an answer
+                drift_passage_report["error"] = str(exc)
             answer, context = run_drift_search(
                 root_dir=root_dir,
                 query=question,
@@ -281,6 +295,16 @@ def _execute_graph_query(
                     reference_report = {"error": str(exc)}
                 if reference_report:
                     cross_reference_report.update(reference_report)
+                scope_question = f"{query}\n{retrieval_query}"
+                try:
+                    # Every manual the question names gets its own closest passages (F-84 method 2).
+                    result, named_report = add_named_manual_passages(
+                        result, scope_question, retrieval.get("vector"), root_dir, preloaded_text_units,
+                    )
+                except Exception as exc:  # searching named manuals must never block an answer
+                    named_report = {"error": str(exc)}
+                if named_report:
+                    manual_scope_report["named_manual_search"] = named_report
                 try:
                     # A rewritten retrieval query carries variant names of a question in another language.
                     selected, report = select_basic_context(
@@ -288,8 +312,28 @@ def _execute_graph_query(
                     )
                 except Exception as exc:  # variant selection must never block an answer
                     variant_report["error"] = str(exc)
-                    return result
-                variant_report.update(report)
+                    selected = result
+                else:
+                    variant_report.update(report)
+                try:
+                    # After variant selection, so the passages it swapped in are continued too; the
+                    # next passages of the same section often hold the rest of a procedure (F-84).
+                    selected, following_report = add_following_passages(
+                        selected, root_dir, preloaded_text_units,
+                        exclude=[str(item["id"]) for item in variant_report.get("dropped", [])],
+                        named_variants=variant_report.get("named_variants", {}),
+                    )
+                except Exception as exc:  # adding following passages must never block an answer
+                    following_report = {"error": str(exc)}
+                if following_report:
+                    adjacent_report.update(following_report)
+                try:
+                    # Last, so every passage in the final context is checked (F-84 method 2).
+                    selected, notes_report = add_duplicate_notes(selected, scope_question, root_dir, preloaded_text_units)
+                except Exception as exc:  # duplicate notes must never block an answer
+                    notes_report = {"error": str(exc)}
+                if notes_report:
+                    manual_scope_report["duplicate_notes"] = notes_report
                 return selected
 
             install_two_stage_basic(select_variants, extraction_report)  # qualifier revision off: SM3E Q2 rerun 2026-11-20 scored lower (F-56)
@@ -307,6 +351,10 @@ def _execute_graph_query(
         reset_capture_basic_retrieval()
         reset_two_stage_basic()
         reset_local_ranking()
+        if method == "drift":
+            from .drift_passages import reset_drift_passages
+
+            reset_drift_passages()
         llm_usage._recorder_target = previous_recorder_target
     serialized = QueryService._serialize_context(context)
     if method == "global" and isinstance(serialized, dict):
@@ -323,6 +371,14 @@ def _execute_graph_query(
         serialized["variant_selection"] = variant_report
     if cross_reference_report and isinstance(serialized, dict):
         serialized["cross_references"] = cross_reference_report
+    if drift_passage_report and isinstance(serialized, dict):
+        from .drift_passages import summarize
+
+        serialized["drift_passages"] = summarize(drift_passage_report)
+    if manual_scope_report and isinstance(serialized, dict):
+        serialized["manual_scope"] = manual_scope_report
+    if adjacent_report and isinstance(serialized, dict):
+        serialized["adjacent_passages"] = adjacent_report
     if local_ranking_report and isinstance(serialized, dict):
         serialized["local_ranking"] = local_ranking_report
     if extraction_report and isinstance(serialized, dict):
