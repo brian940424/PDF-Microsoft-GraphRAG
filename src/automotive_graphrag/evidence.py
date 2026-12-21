@@ -203,11 +203,12 @@ def _join_wrapped(head: str, tail: str) -> str:
     return head[:-1] + tail if head.endswith("-") else f"{head} {tail}"
 
 
-PAGE_CITATION = re.compile(r"\s*〔[^〔〕]*〕")
+# "[CHG P.3；DAS P.70、71]"; a bracket without " P.<digit>" is left alone.
+PAGE_CITATION = re.compile(r"\s*\[[^\[\]]*? P\.\d[^\[\]]*\]")
 
 
 def page_citation_label(marker: str, evidence: Sequence[object]) -> str:
-    """One citation marker as manual pages, e.g. "〔CHG p.3；DAS p.70、71〕"; "" when nothing maps.
+    """One citation marker as manual pages, e.g. "[CHG P.3；DAS P.70、71]"; "" when nothing maps.
 
     Evidence code added (F-59/F-84 ``added_by``) belongs to no sentence and is left out here; the
     summary above the answer lists it.
@@ -223,10 +224,10 @@ def page_citation_label(marker: str, evidence: Sequence[object]) -> str:
     if not pages_by_document:
         return ""
     parts = [
-        f"{document} p.{'、'.join(str(page) for page in sorted(pages))}" if pages else document
+        f"{document} P.{'、'.join(str(page) for page in sorted(pages))}" if pages else document
         for document, pages in pages_by_document.items()
     ]
-    return f"〔{'；'.join(parts)}〕"
+    return f"[{'；'.join(parts)}]"
 
 
 def answer_with_page_citations(answer: str, evidence: Sequence[object]) -> str:

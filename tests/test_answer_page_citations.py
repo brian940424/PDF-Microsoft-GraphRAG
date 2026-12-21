@@ -28,22 +28,22 @@ class PageCitationDisplayTests(unittest.TestCase):
 
         self.assertEqual(
             answer_with_page_citations(answer, ITEMS),
-            "先關閉點火開關。〔CHG p.3；DAS p.70、71〕\n再拆下水箱蓋。〔CO p.11、12〕",
+            "先關閉點火開關。[CHG P.3；DAS P.70、71]\n再拆下水箱蓋。[CO P.11、12]",
         )
 
     def test_agentic_marker_and_unmapped_marker(self) -> None:
-        self.assertEqual(answer_with_page_citations("扭力 25 N·m [E1]。", ITEMS), "扭力 25 N·m〔CHG p.3〕。")
+        self.assertEqual(answer_with_page_citations("扭力 25 N·m [E1]。", ITEMS), "扭力 25 N·m[CHG P.3]。")
         self.assertEqual(answer_with_page_citations("無對應。[Data: Sources (9999)]", ITEMS), "無對應。")
 
     def test_code_added_evidence_is_not_shown_inline(self) -> None:
-        self.assertEqual(page_citation_label("[Data: Sources (1124)]", ITEMS), "〔CHG p.3〕")
+        self.assertEqual(page_citation_label("[Data: Sources (1124)]", ITEMS), "[CHG P.3]")
 
     def test_grading_restores_the_original_markers(self) -> None:
         original = "先關閉點火開關。[Data: Sources (1124)]"
         shown = answer_with_page_citations(original, ITEMS)
 
         self.assertEqual(answer_for_grading(shown, original), "先關閉點火開關。 [Data: Sources (1124)]")
-        self.assertEqual(answer_for_grading("先關閉點火開關，再等三分鐘。〔CHG p.3〕", original),
+        self.assertEqual(answer_for_grading("先關閉點火開關，再等三分鐘。[CHG P.3]", original),
                          "先關閉點火開關，再等三分鐘。 [Data: Sources (1124)]")
 
     def test_pasted_answer_without_page_labels_is_graded_as_written(self) -> None:
