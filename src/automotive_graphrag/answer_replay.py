@@ -10,6 +10,9 @@ Variants:
 - ``baseline``: the current answer prompt, as in production.
 - ``revise``: baseline, then the qualifier revision call of ``answer_revision`` (off in production).
 
+``--prompt-file`` replaces the Basic system prompt (it must keep ``{context_data}`` and
+``{response_type}``) to try answer-requirement wording; ``--label`` names the run in the output.
+
 Nothing is written into the project. Each answer is judged with the question set's reference
 answer by the given judges (``evaluate_manual_answer``) and one JSON line per answer is
 appended to ``--output``.
@@ -125,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("question_ids", nargs="+")
     parser.add_argument("--variant", choices=VARIANTS, default="baseline")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--prompt-file", type=Path, help="取代 Basic system prompt 的檔案（試 prompt 措辭）")
+    parser.add_argument("--label", help="這次實驗的名稱，寫進輸出；預設為 variant")
     parser.add_argument("--judges", default=",".join(DEFAULT_JUDGES))
     parser.add_argument("--reasoning-effort", default="medium", help="評審的 reasoning effort")
     parser.add_argument("--output", type=Path, required=True, help="逐筆結果 JSONL（附加寫入）")
@@ -151,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             raise ProjectError(f"查詢紀錄沒有這些題目的 Basic 段落：{', '.join(missing)}")
         model, params, system_prompt = answer_model(project_root / "graphrag")
+        if args.prompt_file:
+            system_prompt = args.prompt_file.read_text(encoding="utf-8")
+            if "{context_data}" not in system_prompt or "{response_type}" not in system_prompt:
+                raise ProjectError("--prompt-file 必須含有 {context_data} 與 {response_type}")
+        label = args.label or args.variant
         judges = [name.strip() for name in args.judges.split(",") if name.strip()]
     except ProjectError as exc:
         print(f"錯誤：{exc}", file=sys.stderr)
@@ -171,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
                 "question_id": question_id,
                 "source_query_id": record["query_id"],
                 "variant": args.variant,
+                "label": label,
+                "prompt_file": str(args.prompt_file) if args.prompt_file else None,
                 "attempt": attempt,
                 **result,
                 "score": item.average_score,
@@ -185,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             extra = sum(bool(j.extra_content_error) for j in item.judges)
             status = (result.get("revision") or {}).get("status", "")
-            print(f"{question_id} #{attempt} {args.variant:<8} 分數 {item.average_score:.2f}"
+            print(f"{question_id} #{attempt} {label:<10} 分數 {item.average_score:.2f}"
                   f"｜多答 {extra}/{len(item.judges)}｜作答 {result['answer_seconds']:.1f}s"
                   f"｜{len(result['answer'])} 字 {status}", flush=True)
 
