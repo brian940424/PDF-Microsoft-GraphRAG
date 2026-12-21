@@ -9,6 +9,15 @@ question (offline over SM3E Q1+Q2, 60 questions: 42 pages added, both gold pages
 
 A reference "XX-n" is followed only when page n of XX.pdf prints the label "XX-n" in its footer,
 so manuals whose printed page labels differ from the PDF page index are left unchanged.
+
+A passage belongs to every page it spans (`pages` in source_metadata.jsonl), not only its first
+page: about 10.6% of the references in SM3E point to pages that only hold the continuation of a
+block (Q4 Q0022: CO p.36 lives in the block starting on p.35). Once a page passes the margin, all
+its passages are added (closest first, at most `MAX_UNITS_PER_PAGE`), since the one that holds the
+referenced procedure is often not the closest (Q0022: the drain plug passage is 0.044 below the
+k-th result, the page heading 0.015). Over Q4 v4 + Q5 (111 questions) this adds the same 44 pages
+as page spans alone but 107 instead of 53 passages; a wider margin added pages without
+recovering more gold pages (B-20).
 """
 
 from __future__ import annotations
@@ -25,6 +34,9 @@ import numpy as np
 REFERENCE_PATTERN = re.compile(r"\bRefer to ([A-Z]{2,4})-(\d{1,4})\b")
 SIMILARITY_MARGIN = 0.03
 MAX_ADDED_PAGES = 2
+MAX_UNITS_PER_PAGE = 6
+# Referenced pages left out are reported, closest first, up to this many.
+MAX_REPORTED_REJECTIONS = 5
 FOOTER_FRACTION = 0.07
 
 
@@ -96,27 +108,34 @@ def select_referenced_units(
     query_vector: Any,
     top_vectors: Mapping[str, Any],
     top_texts: Iterable[str],
-    locations: Mapping[str, tuple[str, int]],
+    locations: Mapping[str, Iterable[tuple[str, int]]],
     unit_vector: Any,
     label_matches: Any,
     margin: float = SIMILARITY_MARGIN,
     max_pages: int = MAX_ADDED_PAGES,
+    max_units: int = MAX_UNITS_PER_PAGE,
+    rejected: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Choose referenced pages close to the k-th result; return their passages ordered by gap.
 
     `top_vectors` maps the full ids of the retrieved text units to their vectors, `locations` maps
-    every full text-unit id to (document_id, page), `unit_vector(full_id)` returns a vector or None
-    and `label_matches(document_id, page)` checks the printed page label.
+    every full text-unit id to the (document_id, page) pairs it spans, `unit_vector(full_id)` returns
+    a vector or None and `label_matches(document_id, page)` checks the printed page label. A chosen
+    page brings all its passages, closest first, at most `max_units`. Referenced pages left out are
+    appended to `rejected` with the reason, closest first.
     """
     if not top_vectors:
         return []
     kth = min(_cosine(query_vector, vector) for vector in top_vectors.values())
-    present = {locations[unit] for unit in top_vectors if unit in locations}
+    present = {location for unit in top_vectors for location in locations.get(unit, ())}
     units_by_page: dict[tuple[str, int], list[str]] = {}
-    for unit, location in locations.items():
-        units_by_page.setdefault(location, []).append(unit)
+    for unit, spanned in locations.items():
+        for location in spanned:
+            units_by_page.setdefault(location, []).append(unit)
     candidates = []
-    for location in referenced_pages(top_texts, {document for document, _ in locations.values()}):
+    left_out = []
+    documents = {document for spanned in locations.values() for document, _ in spanned}
+    for location in referenced_pages(top_texts, documents):
         if location in present or location not in units_by_page:
             continue
         scored = []
@@ -127,25 +146,36 @@ def select_referenced_units(
         if not scored:
             continue
         best = max(score for score, _ in scored)
-        if kth - best > margin:
-            continue
         document_id, page = location
-        if not label_matches(document_id, page):
+        entry = {"document_id": document_id, "page": page, "gap": round(kth - best, 4)}
+        if kth - best > margin:
+            left_out.append({**entry, "reason": "margin"})
             continue
-        units = [unit for score, unit in sorted(scored, reverse=True) if kth - score <= margin]
-        candidates.append({"document_id": document_id, "page": page, "gap": round(kth - best, 4), "units": units})
+        if not label_matches(document_id, page):
+            left_out.append({**entry, "reason": "page_label"})
+            continue
+        units = [unit for _, unit in sorted(scored, reverse=True)][:max_units]
+        candidates.append({**entry, "units": units})
     candidates.sort(key=lambda item: item["gap"])
+    left_out.extend({key: item[key] for key in ("document_id", "page", "gap")} | {"reason": "max_pages"}
+                    for item in candidates[max_pages:])
+    if rejected is not None:
+        rejected.extend(sorted(left_out, key=lambda item: item["gap"]))
     return candidates[:max_pages]
 
 
-def _locations(output_directory: Path) -> dict[str, tuple[str, int]]:
-    locations: dict[str, tuple[str, int]] = {}
+def _locations(output_directory: Path) -> dict[str, tuple[tuple[str, int], ...]]:
+    """Map full text-unit ids to every (document_id, page) the passage spans."""
+    locations: dict[str, tuple[tuple[str, int], ...]] = {}
     for line in (output_directory / "source_metadata.jsonl").read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         item = json.loads(line)
-        if item.get("page") is not None:
-            locations[str(item["text_unit_id"])] = (str(item.get("document_id", "")), int(item["page"]))
+        if item.get("page") is None:
+            continue
+        document_id = str(item.get("document_id", ""))
+        pages = item.get("pages") or [item["page"]]
+        locations[str(item["text_unit_id"])] = tuple(dict.fromkeys((document_id, int(page)) for page in pages))
     return locations
 
 
@@ -179,11 +209,15 @@ def follow_references(
     def label_matches(document_id: str, page: int) -> bool:
         return page_label_matches(project_sources / document_id, page, f"{Path(document_id).stem}-{page}")
 
+    rejected: list[dict[str, Any]] = []
     selected = select_referenced_units(
         query_vector, top_vectors, [str(text) for text in frame["text"]], locations, unit_vector, label_matches,
+        rejected=rejected,
     )
+    # Recorded even when nothing is added, so a missed page needs no offline recomputation (B-20).
+    rejected_report = {"rejected": rejected[:MAX_REPORTED_REJECTIONS]} if rejected else {}
     if not selected:
-        return result, {}
+        return result, rejected_report
     wanted = {unit for item in selected for unit in item["units"]}
     if text_units is None:
         text_units = pd.read_parquet(output_directory / "text_units.parquet", columns=["id", "human_readable_id", "text"])
@@ -199,10 +233,10 @@ def follow_references(
                 known.add(str(row["human_readable_id"]))
                 added.append({"id": str(row["human_readable_id"]), "text": str(row["text"])})
     if not added:
-        return result, {}
+        return result, rejected_report
     frame = pd.concat([frame, pd.DataFrame(added, columns=["id", "text"])], ignore_index=True)
     records = {**result.context_records, "sources": frame}
     chunks = frame.to_csv(index=False, escapechar="\\", sep="|")
     report = {"added": [{key: item[key] for key in ("document_id", "page", "gap")} for item in selected],
-              "added_ids": [item["id"] for item in added]}
+              "added_ids": [item["id"] for item in added], **rejected_report}
     return dataclasses.replace(result, context_chunks=chunks, context_records=records), report

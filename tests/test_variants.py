@@ -10,6 +10,7 @@ from graphrag.query.context_builder.builders import ContextBuilderResult
 from automotive_graphrag.evidence import section_path_with_variant
 from automotive_graphrag.variants import (
     CACHE_FILE,
+    SETTINGS_FILE,
     VariantSource,
     assign_variants,
     earliest_equivalent_pages,
@@ -18,6 +19,7 @@ from automotive_graphrag.variants import (
     question_variants,
     select_basic_context,
     select_sources,
+    system_chapter_documents,
     with_variant_prefix,
 )
 
@@ -101,6 +103,25 @@ class SelectSourcesTests(unittest.TestCase):
 
         self.assertEqual([item.page for item in kept], [8, 119])
         self.assertIn("same passage as AV.pdf p.8", report["dropped"][0]["reason"])
+
+    def test_system_chapter_document_keeps_other_chapters_but_still_drops_repeats(self) -> None:
+        catalog = {"DAS.pdf": {34: "ITS CONTROL UNIT", 47: "ITS CONTROL UNIT", 76: "LDW", 150: "BSW", 188: "BSW"}}
+        sources = [
+            VariantSource("its", "DAS.pdf", 47, "ITS CONTROL UNIT", PRECAUTION),
+            VariantSource("ldw", "DAS.pdf", 76, "LDW", OTHER),
+            VariantSource("bsw", "DAS.pdf", 150, "BSW", "Blind spot warning operates above 32 km/h."),
+            VariantSource("bsw-repeat", "DAS.pdf", 188, "BSW", PRECAUTION),
+        ]
+        question = "ITS control unit: fail-safe and operating speed of the three driver assistance systems"
+
+        named_kept, named_report = select_sources(sources, question, catalog)
+        kept, report = select_sources(sources, question, catalog, {"DAS.pdf"})
+
+        self.assertEqual([item.key for item in named_kept], ["its"])
+        self.assertEqual(named_report["named_variants"], {"DAS.pdf": ["ITS CONTROL UNIT"]})
+        self.assertEqual([item.key for item in kept], ["its", "ldw", "bsw"])
+        self.assertEqual(report["named_variants"], {})
+        self.assertIn("same passage as DAS.pdf p.47", report["dropped"][0]["reason"])
 
     def test_compare_text_is_preferred_over_chunk_text(self) -> None:
         first = VariantSource("a", "AV.pdf", 8, "BASE AUDIO", "figure described one way", PRECAUTION)
@@ -205,6 +226,28 @@ class ProjectIntegrationTests(unittest.TestCase):
         named, named_report = select_basic_context(result, "navigation with BOSE precautions", self.project / "graphrag")
         self.assertEqual(list(named.context_records["sources"]["id"]), ["2", "4"])
         self.assertEqual(named_report["replaced"], [])
+
+    def test_system_chapter_setting_is_read_from_the_project(self) -> None:
+        self.assertEqual(system_chapter_documents(self.project), frozenset())
+        (self.project / SETTINGS_FILE).write_text("not json", encoding="utf-8")
+        self.assertEqual(system_chapter_documents(self.project), frozenset())
+        (self.project / SETTINGS_FILE).write_text(json.dumps({"system_chapter_documents": ["AV.pdf", 3, ""]}), encoding="utf-8")
+        self.assertEqual(system_chapter_documents(self.project), frozenset({"AV.pdf"}))
+
+    def test_named_chapter_does_not_filter_a_system_chapter_document(self) -> None:
+        frame = pd.DataFrame({"id": ["1", "3", "4"], "text": ["base precaution", "nav system", "brakes"]})
+        result = ContextBuilderResult(context_chunks="old", context_records={"sources": frame})
+        question = "navigation with BOSE system"
+
+        _, named_report = select_basic_context(result, question, self.project / "graphrag")
+        (self.project / SETTINGS_FILE).write_text(json.dumps({"system_chapter_documents": ["AV.pdf"]}), encoding="utf-8")
+        selected, report = select_basic_context(result, question, self.project / "graphrag")
+
+        self.assertEqual([item["page"] for item in named_report["dropped"]], [2])
+        self.assertEqual(list(selected.context_records["sources"]["id"]), ["1", "3", "4"])
+        self.assertEqual(report["named_variants"], {})
+        self.assertEqual(report["dropped"], [])
+        self.assertEqual(report["system_chapter_documents"], ["AV.pdf"])
 
     def test_basic_context_unchanged_without_multi_variant_documents(self) -> None:
         (self.project / "source" / "AV.pdf").unlink()
