@@ -9,6 +9,12 @@ added to the citations by code, marked ``added_by="duplicate_passage"``.
 Pages of other variant chapters of a multi-variant manual (F-58) are not added: only the
 variants the question named or, without a named variant, the first chapter that has the
 passage. Scoring treats pages with the same page text as equivalent (`PageEquivalence`).
+
+Answers are written in Traditional Chinese while the manuals are English, so an answer
+sentence is matched to a passage by embedding similarity (`embedded_groups`), not by shared
+words: a repeated passage held by a cited text unit counts as used when an answer sentence
+reaches `ANSWER_SIMILARITY` cosine. The English word overlap of `used_groups` is the fallback
+when the embedding call fails.
 """
 
 from __future__ import annotations
@@ -18,7 +24,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .evaluation.source_scoring import cited_evidence, strip_citations
 from .variants import (
@@ -44,6 +50,17 @@ PASSAGE_SIZE_RATIO = 0.6
 # An answer sentence uses a passage when this share of its content words appear in it.
 # SM3E: sentences built on a passage score 0.82-1.0, other passages on the same page <= 0.58.
 ANSWER_MATCH = 0.7
+# A repeated passage is a candidate when this share of its word trigrams is in the cited text
+# units on its pages (the units also carry Vision text and a heading path, hence below 0.9).
+CITED_CONTAINMENT = 0.6
+# An answer sentence uses a candidate passage at this embedding cosine or above. Calibrated on
+# the saved SM3E-1L33U3-v2 answers of Q4 v4, Q5 and Q4 v2 (2026-12-21): all 28 pairs at
+# >= 0.55 were sentences built on the passage; between 0.50 and 0.55 unrelated warnings of the
+# same page appear (engine-oil burn warning 0.539); the SRS power-tool warning scores 0.56.
+ANSWER_SIMILARITY = 0.55
+ANSWER_SENTENCE_MIN_CHARS = 8
+GROUP_TEXT_CHARS = 6000
+Embedder = Callable[[list[str]], Sequence[Sequence[float]]]
 _STOPWORDS = frozenset(
     "the and for with from that this when then than are was were not all any can may will must into "
     "onto each other only also have has had been use used using before after while which what does "
@@ -160,6 +177,54 @@ def used_groups(answer: str, cited_pages: Iterable[tuple[str, int]], groups: Seq
     return result
 
 
+def evidence_pages(item: Any) -> set[tuple[str, int]]:
+    """Every (document, page) an evidence item spans: a chunk may continue onto the next page."""
+    pages = getattr(item, "pages", ()) or (getattr(item, "page", None),)
+    return {(str(item.document_id), page) for page in pages if isinstance(page, int)}
+
+
+def candidate_groups(cited: Sequence[Any], groups: Sequence[PassageGroup]) -> list[PassageGroup]:
+    """Repeated passages that a cited text unit holds (trigram containment >= CITED_CONTAINMENT)."""
+    result = []
+    unit_trigrams: dict[int, set[str]] = {}
+    for group in groups:
+        locations = set(group.locations)
+        units = [index for index, item in enumerate(cited) if evidence_pages(item) & locations]
+        if not units:
+            continue
+        passage = _trigrams(_comparable(group.text, ""))
+        if not passage:
+            continue
+        held: set[str] = set()
+        for index in units:
+            if index not in unit_trigrams:
+                unit_trigrams[index] = _trigrams(_comparable(str(getattr(cited[index], "text", "") or ""), ""))
+            held |= unit_trigrams[index]
+        if len(passage & held) / len(passage) >= CITED_CONTAINMENT:
+            result.append(group)
+    return result
+
+
+def answer_sentences(answer: str) -> list[str]:
+    """Answer sentences without citations, as calibrated for ANSWER_SIMILARITY."""
+    parts = re.split(r"(?<=[。！？.!?])\s*|\n+", strip_citations(answer))
+    return [part.strip() for part in parts if len(part.strip()) >= ANSWER_SENTENCE_MIN_CHARS]
+
+
+def embedded_groups(answer: str, candidates: Sequence[PassageGroup], embed: Embedder) -> list[PassageGroup]:
+    """Candidates an answer sentence is built on, by embedding cosine (one embedding call)."""
+    import numpy as np
+
+    sentences = answer_sentences(answer)
+    if not sentences or not candidates:
+        return []
+    vectors = np.asarray(embed(sentences + [group.text[:GROUP_TEXT_CHARS] for group in candidates]), dtype=float)
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    vectors = vectors / np.where(norms == 0, 1, norms)
+    similarity = vectors[len(sentences):] @ vectors[:len(sentences)].T
+    return [group for group, row in zip(candidates, similarity) if float(row.max()) >= ANSWER_SIMILARITY]
+
+
 def expansion_locations(
     groups: Sequence[PassageGroup], cited_pages: Iterable[tuple[str, int]],
     variants: Mapping[str, Mapping[int, str]], named: Mapping[str, Iterable[str]] | None = None,
@@ -190,12 +255,14 @@ def expansion_locations(
 
 def with_duplicate_citations(
     projects: Any, project_id: str, answer: str, evidence: Sequence[Any], context: Mapping[str, Any] | None = None,
-    text_units: Any = None,
+    text_units: Any = None, embed: Embedder | None = None,
 ) -> tuple[tuple[Any, ...], list[dict[str, Any]]]:
     """Append Evidence for the other pages of repeated passages the answer used.
 
     A page already retrieved but not cited is marked instead of added again. Returns the
-    evidence (original items first) and a record of each page whose citation was added.
+    evidence (original items first) and a record of each page whose citation was added; when
+    the embedding call fails, the English word overlap is used and a ``match_error`` record
+    is added. `embed` defaults to the index's text-unit embedding model.
     """
     cited = [item for item in cited_evidence(answer, evidence) if isinstance(getattr(item, "page", None), int)]
     if not cited:
@@ -203,25 +270,34 @@ def with_duplicate_citations(
     project_path = projects.path_for(project_id)
     output_directory = project_path / "graphrag" / "output"
     groups = project_passage_groups(project_path, output_directory)
-    cited_pages = {(item.document_id, item.page) for item in cited}
-    groups_used = used_groups(answer, cited_pages, groups)
+    cited_pages = set().union(*(evidence_pages(item) for item in cited))
+    candidates = candidate_groups(cited, groups)
+    records: list[dict[str, Any]] = []
+    try:
+        if embed is None and candidates:
+            from .global_sources import config_embedder
+
+            embed = config_embedder(project_path / "graphrag")
+        groups_used = embedded_groups(answer, candidates, embed) if candidates else []
+    except Exception as exc:  # an embedding failure must not block the answer
+        records.append({"match_error": str(exc)})
+        groups_used = used_groups(answer, cited_pages, groups)
     if not groups_used:
-        return tuple(evidence), []
+        return tuple(evidence), records
     named = ((context or {}).get("variant_selection") or {}).get("named_variants") or {}
     variants = project_variants(project_path, output_directory)
     locations = expansion_locations(groups_used, cited_pages, variants, named)
     if not locations:
-        return tuple(evidence), []
+        return tuple(evidence), records
     result = list(evidence)
-    records = []
     wanted = set(locations)
     for index, item in enumerate(result):
-        location = (item.document_id, item.page)
-        if location in wanted and getattr(item, "source_type", "text_unit") == "text_unit":
+        matched = sorted(evidence_pages(item) & wanted)
+        if matched and getattr(item, "source_type", "text_unit") == "text_unit":
             # Retrieved but not cited: the citation is added by code.
             result[index] = dataclasses.replace(item, added_by=ADDED_BY)
-            wanted.discard(location)
-            records.append({"document_id": location[0], "page": location[1], "retrieved": True})
+            wanted.difference_update(matched)
+            records.extend({"document_id": document_id, "page": page, "retrieved": True} for document_id, page in matched)
     locations = [location for location in locations if location in wanted]
     if not locations:
         return tuple(result), records

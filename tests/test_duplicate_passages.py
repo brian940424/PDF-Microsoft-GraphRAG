@@ -12,6 +12,9 @@ from automotive_graphrag.duplicate_passages import (
     CACHE_FILE,
     PageEquivalence,
     PassageGroup,
+    answer_sentences,
+    candidate_groups,
+    embedded_groups,
     expansion_locations,
     group_passages,
     project_passage_groups,
@@ -35,6 +38,19 @@ UNIQUE = (
     "Solder the repaired parts and wrap them with tape. Frays of the twisted line must be within 110 mm. "
     "Do not perform bypass wire connections for the repair parts of the communication system harness."
 )
+
+
+def fake_embed(texts: list[str]) -> list[list[float]]:
+    """Airbag/power-tool texts (English or Chinese), CONSULT texts and everything else point three ways."""
+    def vector(text: str) -> list[float]:
+        if any(word in text for word in ("Airbag", "氣囊", "電動工具")):
+            return [1.0, 0.0, 0.0]
+        return [0.0, 1.0, 0.0] if "CONSULT" in text else [0.0, 0.0, 1.0]
+    return [vector(text) for text in texts]
+
+
+def failing_embed(texts: list[str]) -> list[list[float]]:
+    raise RuntimeError("embedding proxy down")
 
 
 def gold(document: str, pages: tuple[int, ...]) -> SimpleNamespace:
@@ -86,6 +102,32 @@ class UsedGroupsTests(unittest.TestCase):
         self.assertEqual(used_groups("Switch the ignition OFF and disconnect the battery before power tools.", {("BR.pdf", 9)}, self.groups), [])
         self.assertEqual(used_groups("Keep frays of the twisted line within 110 mm and solder the joint.", {("AV.pdf", 8)}, self.groups), [])
         self.assertEqual(used_groups("先將點火開關轉至 OFF，拆下電瓶並等待三分鐘。", {("AV.pdf", 8)}, self.groups), [])
+
+
+class EmbeddingMatchTests(unittest.TestCase):
+    groups = UsedGroupsTests.groups
+
+    def test_candidates_are_passages_the_cited_unit_holds(self) -> None:
+        holder = evidence(1, "AV.pdf", 8, "12", text="AV > PRECAUTION\n" + WARNING)
+        other = evidence(1, "AV.pdf", 8, "12", text="Unrelated wiring diagram text.")
+
+        self.assertEqual(candidate_groups([holder], self.groups), [self.groups[0]])
+        self.assertEqual(candidate_groups([other], self.groups), [])
+
+    def test_a_chunk_continuing_onto_the_next_page_reaches_groups_there(self) -> None:
+        group = PassageGroup((("CO.pdf", 12), ("CO.pdf", 36)), WARNING)
+        spanning = evidence(1, "CO.pdf", 11, "1187", pages=(11, 12), text=WARNING)
+
+        self.assertEqual(candidate_groups([spanning], [group]), [group])
+
+    def test_chinese_sentence_matches_by_embedding(self) -> None:
+        answer = "點火開關 ON 時，不可在氣囊感知器附近使用電動工具。[Data: Sources (12)]"
+
+        self.assertEqual(embedded_groups(answer, self.groups, fake_embed), [self.groups[0]])
+        self.assertEqual(embedded_groups("拆下後依相反順序裝回即可。", self.groups, fake_embed), [])
+
+    def test_sentences_drop_citations_and_fragments(self) -> None:
+        self.assertEqual(answer_sentences("先關閉點火開關再作業。[Data: Sources (1)]\n短句。"), ["先關閉點火開關再作業。"])
 
 
 class ExpansionLocationTests(unittest.TestCase):
@@ -161,24 +203,43 @@ class ProjectIntegrationTests(unittest.TestCase):
     def test_cited_repeat_adds_the_other_page_with_its_text_unit(self) -> None:
         from automotive_graphrag.source_metadata import SourceMetadataService
 
-        answer = "Switch the ignition OFF, disconnect the battery and wait at least 3 minutes before using power tools. [Data: Sources (1)]"
-        original = (evidence(1, "ACC.pdf", 1, "1"),)
+        answer = "使用電動工具前，先關閉點火開關、拆下電瓶並等待三分鐘，以免氣囊誤爆。[Data: Sources (1)]"
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
         projects = SimpleNamespace(path_for=self.projects.path_for)
-        result, added = with_duplicate_citations(projects, "P1", answer, original, {})
+        result, added = with_duplicate_citations(projects, "P1", answer, original, {}, embed=fake_embed)
 
         self.assertEqual(added, [{"document_id": "BR.pdf", "page": 3, "retrieved": False}])
         self.assertEqual((result[1].document_id, result[1].page, result[1].context_id, result[1].added_by), ("BR.pdf", 3, "3", ADDED_BY))
         self.assertEqual(source_score(answer, result, [gold("ACC.pdf", (1,)), gold("BR.pdf", (3,))]), 1.0)
 
     def test_retrieved_but_uncited_repeat_is_marked(self) -> None:
-        answer = "Switch the ignition OFF, disconnect the battery and wait at least 3 minutes before using power tools. [Data: Sources (1)]"
-        original = (evidence(1, "ACC.pdf", 1, "1"), evidence(2, "BR.pdf", 3, "3"))
+        answer = "使用電動工具前，先關閉點火開關、拆下電瓶並等待三分鐘，以免氣囊誤爆。[Data: Sources (1)]"
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING), evidence(2, "BR.pdf", 3, "3"))
 
-        result, added = with_duplicate_citations(self.projects, "P1", answer, original, {})
+        result, added = with_duplicate_citations(self.projects, "P1", answer, original, {}, embed=fake_embed)
 
         self.assertEqual(len(result), 2)
         self.assertEqual(result[1].added_by, ADDED_BY)
         self.assertEqual(added, [{"document_id": "BR.pdf", "page": 3, "retrieved": True}])
+
+    def test_unrelated_answer_sentence_adds_nothing(self) -> None:
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
+
+        result, added = with_duplicate_citations(
+            self.projects, "P1", "依相反順序裝回並確認接頭鎖緊。[Data: Sources (1)]", original, {}, embed=fake_embed,
+        )
+
+        self.assertEqual((result, added), (original, []))
+
+    def test_embedding_failure_falls_back_to_english_word_overlap(self) -> None:
+        answer = "Switch the ignition OFF, disconnect the battery and wait at least 3 minutes before using power tools. [Data: Sources (1)]"
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
+
+        result, added = with_duplicate_citations(self.projects, "P1", answer, original, {}, embed=failing_embed)
+
+        self.assertEqual(added[0], {"match_error": "embedding proxy down"})
+        self.assertEqual(added[1:], [{"document_id": "BR.pdf", "page": 3, "retrieved": False}])
+        self.assertEqual(result[1].added_by, ADDED_BY)
 
     def test_page_equivalence_uses_the_pdf_text_layer(self) -> None:
         same = PageEquivalence(self.project)
