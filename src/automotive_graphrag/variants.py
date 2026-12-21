@@ -6,6 +6,13 @@ printed in the page header, which preprocessing leaves out, so it is read from t
 here and cached next to the index. Basic search uses it to keep only the version named
 in the question, to keep only the first chapter when the same text is retrieved from
 several versions, and to show the tag to the answer model (F-58).
+
+Some manuals tag system chapters rather than versions (DAS: ITS CONTROL UNIT, LDW, BSW,
+MOD all exist in one vehicle). Their unique content must survive a question that names one
+of them, and no page-level measure tells them apart from versions (duplicate share between
+chapters is higher in DAS than in AV or CO), so the project lists them in
+``variant_settings.json`` as ``{"system_chapter_documents": ["DAS.pdf"]}``. Those manuals
+skip the named-variant filter and keep only the same-passage deduplication.
 """
 
 from __future__ import annotations
@@ -28,6 +35,8 @@ DUPLICATE_SIMILARITY = 0.9
 BODY_TOP = 0.08
 BODY_BOTTOM = 0.95
 CACHE_FILE = "page_variants.json"
+# Project file listing manuals whose header tags are system chapters, not versions.
+SETTINGS_FILE = "variant_settings.json"
 
 _VARIANT_LINE = re.compile(r"^\[([A-Z0-9][A-Z0-9 &/+.\-]{0,46})\]$")
 _CHAPTER_LINE = re.compile(r"^<\s*(.+?)\s*>$")
@@ -105,6 +114,18 @@ def project_variants(project_path: Path, output_directory: Path) -> dict[str, di
     }
 
 
+def system_chapter_documents(project_path: Path) -> frozenset[str]:
+    """PDF filenames the project marks as tagging system chapters; empty when unset or unreadable."""
+    try:
+        value = json.loads((project_path / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    documents = value.get("system_chapter_documents") if isinstance(value, dict) else None
+    if not isinstance(documents, list):
+        return frozenset()
+    return frozenset(str(name) for name in documents if isinstance(name, str) and name)
+
+
 def project_path_for_index_root(root: Path) -> Path:
     """Project folder for a GraphRAG root; experiment roots link `output` to the project index."""
     return (root / "output").resolve().parent.parent
@@ -178,18 +199,22 @@ def read_page_bodies(path: Path, pages: Iterable[int]) -> dict[int, str]:
 
 def select_sources(
     sources: list[VariantSource], question: str, catalog: Mapping[str, Mapping[int, str]],
+    system_documents: Iterable[str] = (),
 ) -> tuple[list[VariantSource], dict[str, Any]]:
     """Drop retrieved sources of other variants than the question names, then repeated passages.
 
     Only documents with two or more variants are touched. When the question names a
     variant but none of the retrieved sources of that document carry it, nothing is
-    dropped for that document. Returns the kept sources (original order) and a report.
+    dropped for that document. Documents in `system_documents` tag system chapters, so a
+    named chapter never drops the others there; repeated passages are still dropped.
+    Returns the kept sources (original order) and a report.
     """
     dropped: dict[str, str] = {}
     named_by_document: dict[str, set[str]] = {}
+    system_documents = set(system_documents)
     for document_id in {source.document_id for source in sources}:
         variants = set(catalog.get(document_id, {}).values())
-        if len(variants) < 2:
+        if len(variants) < 2 or document_id in system_documents:
             continue
         named = question_variants(question, variants)
         if not named:
@@ -406,7 +431,10 @@ def select_basic_context(
         if source.page is not None else source
         for source in sources
     ]
-    kept, report = select_sources(sources, question, catalog)
+    system_documents = system_chapter_documents(project_path)
+    kept, report = select_sources(sources, question, catalog, system_documents)
+    if system_documents:
+        report["system_chapter_documents"] = sorted(system_documents)
     kept, replaced = _replace_with_earliest(
         kept, catalog, project_path, output_directory, locations, report["named_variants"], text_units,
     )
