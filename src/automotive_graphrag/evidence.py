@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from .evaluation.source_scoring import citation_blocks, cited_evidence, cited_sources
+from .evaluation.source_scoring import (
+    citation_blocks, citation_markers, cited_evidence, cited_sources, replace_citations, strip_citations,
+)
 from .projects import ProjectError, ProjectStore
 from .source_metadata import SourceMetadataService
 from .variants import project_variants
@@ -197,6 +201,61 @@ def _wraps(raw: str) -> bool:
 def _join_wrapped(head: str, tail: str) -> str:
     head = head.rstrip()
     return head[:-1] + tail if head.endswith("-") else f"{head} {tail}"
+
+
+# "[CHG P.3；DAS P.70、71]"; a bracket without " P.<digit>" is left alone.
+PAGE_CITATION = re.compile(r"\s*\[[^\[\]]*? P\.\d[^\[\]]*\]")
+
+
+def page_citation_label(marker: str, evidence: Sequence[object]) -> str:
+    """One citation marker as manual pages, e.g. "[CHG P.3；DAS P.70、71]"; "" when nothing maps.
+
+    Evidence code added (F-59/F-84 ``added_by``) belongs to no sentence and is left out here; the
+    summary above the answer lists it.
+    """
+    own = [item for item in evidence if not getattr(item, "added_by", "")]
+    pages_by_document: dict[str, list[int]] = {}
+    for item in cited_evidence(marker, own):
+        document = Path(str(getattr(item, "document_id", ""))).stem or str(getattr(item, "document_id", ""))
+        pages = pages_by_document.setdefault(document, [])
+        for page in getattr(item, "pages", ()) or (getattr(item, "page", None),):
+            if isinstance(page, int) and page not in pages:
+                pages.append(page)
+    if not pages_by_document:
+        return ""
+    parts = [
+        f"{document} P.{'、'.join(str(page) for page in sorted(pages))}" if pages else document
+        for document, pages in pages_by_document.items()
+    ]
+    return f"[{'；'.join(parts)}]"
+
+
+def answer_with_page_citations(answer: str, evidence: Sequence[object]) -> str:
+    """Answer for display: each citation marker becomes the manual pages it cites (F-37 display).
+
+    The stored answer keeps its markers; scoring, F-59 and evidence mapping read those.
+    """
+    return replace_citations(answer, lambda marker: page_citation_label(marker, evidence))
+
+
+def streaming_answer_text(partial: str) -> str:
+    """A partly generated answer without citation markers, dropping a marker still being written."""
+    opening = partial.rfind("[")
+    if opening > partial.rfind("]"):
+        partial = partial[:opening]
+    return strip_citations(partial)
+
+
+def answer_for_grading(shown: str, original: str | None) -> str:
+    """The answer box text (maybe edited) with the page labels removed and the original citations kept.
+
+    A box without page labels holds an answer pasted from elsewhere: it is graded as written.
+    """
+    if not PAGE_CITATION.search(shown or ""):
+        return (shown or "").strip()
+    text = PAGE_CITATION.sub("", shown or "").strip()
+    markers = citation_markers(original or "")
+    return f"{text} {' '.join(markers)}".strip() if markers else text
 
 
 def citation_summary(answer: str, evidence: list[object]) -> str:

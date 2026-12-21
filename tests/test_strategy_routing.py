@@ -122,6 +122,28 @@ class StrategyRouterTests(unittest.TestCase):
         query, _ = StrategyRouter(lambda *args: {"text": "x"}).rewrite_query("q", "e", "m", "u", "k")
         self.assertIsNone(query)
 
+    def test_translate_sentences_keeps_order_and_records_call(self):
+        prompts = []
+
+        def chat(api_base_url, api_key, model, prompt, reasoning_effort=None):
+            prompts.append((prompt, reasoning_effort))
+            return {"sentences": ["Turn the ignition  OFF.", "Wait 3 minutes."]}
+
+        translated, calls = StrategyRouter(chat).translate_sentences(
+            ["關閉點火開關。", "等待 3 分鐘。"], "WARNING: Airbag", "m", "u", "k",
+        )
+
+        self.assertEqual(translated, ["Turn the ignition OFF.", "Wait 3 minutes."])
+        self.assertIn("1. 關閉點火開關。\n2. 等待 3 分鐘。", prompts[0][0])
+        self.assertIn("WARNING: Airbag", prompts[0][0])
+        self.assertEqual(prompts[0][1], "low")
+        self.assertEqual([call["stage"] for call in calls], ["citation_translation"])
+
+    def test_translate_sentences_returns_none_on_wrong_length_or_no_key(self):
+        router = StrategyRouter(lambda *args, **kwargs: {"sentences": ["only one"]})
+        self.assertIsNone(router.translate_sentences(["一。", "二。"], "e", "m", "u", "k")[0])
+        self.assertEqual(router.translate_sentences(["一。"], "e", "m", "u", None), (None, ()))
+
 
 class StrategyRankingTests(unittest.TestCase):
     def test_ranking_is_kept_and_prompt_asks_for_it(self) -> None:

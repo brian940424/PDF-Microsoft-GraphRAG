@@ -39,6 +39,16 @@ _ANY_CITATION = re.compile(
 )
 
 
+def citation_markers(answer: str) -> list[str]:
+    """Each whole citation marker as written, e.g. "[Data: Sources (1, 2)]" or "[E3]"."""
+    return [match.group(0).strip() for match in _ANY_CITATION.finditer(answer or "")]
+
+
+def replace_citations(answer: str, replacement: Callable[[str], str]) -> str:
+    """Answer with every citation marker (and the space before it) replaced by ``replacement(marker)``."""
+    return _ANY_CITATION.sub(lambda match: replacement(match.group(0).strip()), answer or "").strip()
+
+
 def citation_blocks(answer: str) -> list[str]:
     """Inside text of each GraphRAG citation, e.g. "Data: Sources (1, 2)" or "Sources: 857"."""
     return _CITATION_BLOCK.findall(answer or "")
