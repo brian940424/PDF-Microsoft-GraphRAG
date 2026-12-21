@@ -50,8 +50,8 @@ from .documents import (
 )
 from .downloads import stage_downloads
 from .evidence import (
-    EVIDENCE_COLUMNS, Evidence, citation_summary, evidence_detail_markdown, evidence_id_from_row,
-    evidence_table_rows,
+    EVIDENCE_COLUMNS, Evidence, answer_for_grading, answer_with_page_citations, citation_summary,
+    evidence_detail_markdown, evidence_id_from_row, evidence_table_rows, streaming_answer_text,
 )
 from .ground_truth import GroundTruthService
 from .indexing import IndexingService, condense_indexing_log, parse_indexing_progress
@@ -1172,7 +1172,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             if len(chunks) > shown:
                 shown = len(chunks)
                 yield (
-                    "".join(chunks[:shown]), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
+                    streaming_answer_text("".join(chunks[:shown])), f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒",
                     *(gr.skip() for _ in range(6)),
                 )
             elif not shown:
@@ -1203,8 +1203,13 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         evaluation_mode: str | None,
         reasoning_effort: str | None = DEFAULT_REASONING_EFFORT,
         evidence_values: list | None = None,
+        answer_state: dict | None = None,
     ) -> str:
-        """Score the answer shown in the Q&A tab like a question-set evaluation; nothing is saved."""
+        """Score the answer shown in the Q&A tab like a question-set evaluation; nothing is saved.
+
+        The box shows manual pages in place of citation markers; the markers of the original
+        answer (``answer_state``) are put back so the source score still reads them.
+        """
         if not project_id:
             return "❌ 請先選擇已完成建圖的專案"
         missing = [
@@ -1216,6 +1221,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         models = list(parse_judge_models(judge_models))
         if not models:
             return "❌ 請至少選擇一個評測模型"
+        system_answer = answer_for_grading(system_answer, (answer_state or {}).get("answer"))
         try:
             gold = parse_autoqa_sources(answer_sources, ())
             retrieved = [Evidence(**item) for item in evidence_values or []]
@@ -1283,7 +1289,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         detail = evidence_markdown(selected, evidence_values) if selected else ""
         citations = citation_summary(query_result.answer, query_result.evidence)
         return (
-            query_result.answer,
+            answer_with_page_citations(query_result.answer, query_result.evidence),
             f"✅ {summary}" + (f"\n\n{citations}" if citations else ""),
             evidence_rows,
             selected,
@@ -6465,6 +6471,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=[
                 query_project, question, query_answer, query_reference_answer, query_answer_sources,
                 query_judge_model, query_evaluation_mode, query_judge_effort, query_evidence_state,
+                query_graph_state,
             ],
             outputs=query_grade_result,
             show_progress="hidden",

@@ -17,9 +17,9 @@ from .cases import CaseService
 from .connections import ConnectionSettings
 from .documents import DocumentService
 from .downloads import stage_downloads
-from .evaluation.source_scoring import strip_citations
 from .evidence import (
-    EVIDENCE_COLUMNS, citation_summary, evidence_detail_markdown, evidence_id_from_row, evidence_table_rows,
+    EVIDENCE_COLUMNS, answer_with_page_citations, citation_summary, evidence_detail_markdown, evidence_id_from_row,
+    evidence_table_rows, streaming_answer_text,
 )
 from .evidence_pages import evidence_page_view as shared_evidence_page_view
 from .evidence_pages import no_evidence_page as shared_no_evidence_page
@@ -97,14 +97,6 @@ PORTAL_CSS = BASE_CSS + """
     flex: 0 0 auto !important;
 }
 """
-
-
-def streaming_answer_text(partial: str) -> str:
-    """A partly generated answer without citation markers, dropping a marker still being written."""
-    opening = partial.rfind("[")
-    if opening > partial.rfind("]"):
-        partial = partial[:opening]
-    return strip_citations(partial)
 
 
 def project_header_text(project: Project) -> str:
@@ -270,7 +262,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             citations = citation_summary(result.answer, result.evidence)
         yield (
             f"{summary}\n\n{citations}" if citations else summary,
-            f"{strip_citations(result.answer)}{warning}",
+            f"{answer_with_page_citations(result.answer, result.evidence)}{warning}",
             rows,
             selected,
             detail,

@@ -206,9 +206,21 @@ def candidate_groups(cited: Sequence[Any], groups: Sequence[PassageGroup]) -> li
 
 
 def answer_sentences(answer: str) -> list[str]:
-    """Answer sentences without citations, as calibrated for ANSWER_SIMILARITY."""
-    parts = re.split(r"(?<=[。！？.!?])\s*|\n+", strip_citations(answer))
-    return [part.strip() for part in parts if len(part.strip()) >= ANSWER_SENTENCE_MIN_CHARS]
+    """Answer sentences, then their clauses split at semicolons and colons, without citations.
+
+    A long sentence carrying two requirements or a lead-in ("兩項核心安全要求是：") dilutes the
+    similarity to each passage (SM3E Q4 Q0026: 0.524 whole, 0.563 for the clause), while a
+    clause alone can lose the context of the whole sentence (Q0015: 0.640 whole, 0.545
+    clause); both are compared.
+    """
+    result: list[str] = []
+    for sentence in re.split(r"(?<=[。！？.!?])\s*|\n+", strip_citations(answer)):
+        sentence = sentence.strip()
+        clauses = [part.strip() for part in re.split(r"(?<=[；;：])\s*|(?<=:)\s+", sentence)]
+        for part in [sentence] + (clauses if len(clauses) > 1 else []):
+            if len(part) >= ANSWER_SENTENCE_MIN_CHARS and part not in result:
+                result.append(part)
+    return result
 
 
 def embedded_groups(answer: str, candidates: Sequence[PassageGroup], embed: Embedder) -> list[PassageGroup]:

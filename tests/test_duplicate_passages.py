@@ -126,6 +126,11 @@ class EmbeddingMatchTests(unittest.TestCase):
         self.assertEqual(embedded_groups(answer, self.groups, fake_embed), [self.groups[0]])
         self.assertEqual(embedded_groups("拆下後依相反順序裝回即可。", self.groups, fake_embed), [])
 
+    def test_long_sentences_are_also_compared_clause_by_clause(self) -> None:
+        self.assertEqual(answer_sentences("兩項核心要求是：不可使用電動工具；使用前須關閉點火開關。"), [
+            "兩項核心要求是：不可使用電動工具；使用前須關閉點火開關。", "兩項核心要求是：", "不可使用電動工具；", "使用前須關閉點火開關。",
+        ])
+
     def test_sentences_drop_citations_and_fragments(self) -> None:
         self.assertEqual(answer_sentences("先關閉點火開關再作業。[Data: Sources (1)]\n短句。"), ["先關閉點火開關再作業。"])
 

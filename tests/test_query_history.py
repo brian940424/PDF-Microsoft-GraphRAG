@@ -125,7 +125,7 @@ class QueryHistoryUiTests(unittest.TestCase):
             "L33-SM3E", ids, event,
         )
 
-        self.assertIn("[Data: Sources (8)]", answer)  # 後台保留原始引用標記
+        self.assertEqual(answer, "檢查保險絲。〔WW p.26〕")  # 引用標記顯示為手冊頁碼，原始答案保留在紀錄
         self.assertIn("**引用證據：** `E2`", summary)
         self.assertEqual(rows, [["E2（引用段落）", "WW.pdf", "26"], ["E1", "WW.pdf", "25"]])
         self.assertEqual(selector, "E2")
