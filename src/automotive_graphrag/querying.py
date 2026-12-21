@@ -33,7 +33,9 @@ from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
 from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
 from .evidence import Evidence, EvidenceService
-from .llm_usage import ANSWER_CHECK_STAGE, QUERY_REWRITE_STAGE, SEARCH_STAGE, tag_calls, usage_metadata
+from .llm_usage import (
+    ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, SEARCH_STAGE, tag_calls, usage_metadata,
+)
 from .projects import ProjectError, ProjectStore
 from .answer_prompts import ANSWER_PROMPT_VERSION, install_answer_prompts
 from .global_prefilter import prefilter_signature
@@ -520,16 +522,35 @@ class QueryService:
             else:
                 if entity_added:
                     execution_metadata["entity_citations"] = entity_added
+            translate = getattr(self.router, "translate_sentences", None)
+            translation_calls: list[dict[str, Any]] = []
+
+            def translate_for_citations(sentences: list[str]) -> list[str] | None:
+                """Translate answer sentences with this query's model; the call is recorded (F-59)."""
+                _, excerpt = document_language_sample(
+                    project_path / "graphrag", (index_dataframes or {}).get("text_units"),
+                )
+                translated, calls = translate(
+                    sentences, excerpt, selected_model, self.connection_settings.get_api_base_url(),
+                    self.connection_settings.get_api_key(project_id),
+                )
+                translation_calls.extend(tag_calls(calls, CITATION_TRANSLATION_STAGE, normalized_method))
+                return translated
+
             try:
                 evidence, added = with_duplicate_citations(
                     self.projects, project_id, answer, evidence, context,
                     text_units=(index_dataframes or {}).get("text_units"),
+                    translate=translate_for_citations if translate is not None else None,
                 )
             except (ProjectError, OSError, ValueError) as exc:
                 execution_metadata["duplicate_citations_error"] = str(exc)
             else:
                 if added:
                     execution_metadata["duplicate_citations"] = added
+            if translation_calls:
+                llm_calls.extend(translation_calls)
+                execution_metadata.update(usage_metadata(llm_calls))
             try:
                 # Record answer values and codes the sources do not hold; the answer is unchanged (F-84).
                 value_report = check_answer_values(prompt, answer, evidence, project_path / "source")

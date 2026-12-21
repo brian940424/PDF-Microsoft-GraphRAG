@@ -12,6 +12,7 @@ SEARCH_STAGE = "search"
 ANSWER_CHECK_STAGE = "answer_check"
 QUERY_REWRITE_STAGE = "query_rewrite"
 AGENTIC_STAGE = "agentic"
+CITATION_TRANSLATION_STAGE = "citation_translation"
 
 
 def call_record(

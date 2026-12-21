@@ -135,6 +135,51 @@ class EmbeddingMatchTests(unittest.TestCase):
         self.assertEqual(answer_sentences("先關閉點火開關再作業。[Data: Sources (1)]\n短句。"), ["先關閉點火開關再作業。"])
 
 
+def angled_embed(texts: list[str]) -> list[list[float]]:
+    """English passage (1, 0); Chinese sentence at cosine 0.5 (uncertain); its translation at 0.9."""
+    def vector(text: str) -> list[float]:
+        if "Airbag" in text:
+            return [1.0, 0.0]
+        if "氣囊" in text:
+            return [0.5, 0.866]
+        if "airbag" in text:
+            return [0.9, 0.436]
+        return [0.0, 1.0]
+    return [vector(text) for text in texts]
+
+
+class TranslatedMatchTests(unittest.TestCase):
+    groups = [PassageGroup((("ACC.pdf", 2), ("BR.pdf", 3)), WARNING)]
+    answer = "點火開關 ON 時，不可在氣囊感知器附近使用工具。"
+
+    def test_uncertain_passage_is_decided_on_the_translation(self) -> None:
+        report: dict = {}
+        translate = lambda sentences: ["Do not use tools near the airbag sensor."] * len(sentences)
+
+        self.assertEqual(embedded_groups(self.answer, self.groups, angled_embed, translate, report), self.groups)
+        self.assertEqual(report, {"translated_sentences": 1})
+
+    def test_uncertain_passage_without_translation_is_not_used(self) -> None:
+        report: dict = {}
+
+        self.assertEqual(embedded_groups(self.answer, self.groups, angled_embed), [])
+        self.assertEqual(embedded_groups(self.answer, self.groups, angled_embed, lambda sentences: None, report), [])
+        self.assertIn("translation_error", report)
+
+    def test_translation_that_still_differs_is_not_used(self) -> None:
+        translate = lambda sentences: ["Replace the wiper blade."] * len(sentences)
+
+        self.assertEqual(embedded_groups(self.answer, self.groups, angled_embed, translate), [])
+
+    def test_confident_or_unrelated_passages_are_not_translated(self) -> None:
+        calls = []
+        translate = lambda sentences: calls.append(sentences)
+
+        self.assertEqual(embedded_groups("使用電動工具前先關閉點火開關，以免氣囊誤爆。", self.groups, fake_embed, translate), self.groups)
+        self.assertEqual(embedded_groups("依相反順序裝回即可。", self.groups, angled_embed, translate), [])
+        self.assertEqual(calls, [])
+
+
 class ExpansionLocationTests(unittest.TestCase):
     variants = {"AV.pdf": {8: "BASE AUDIO", 9: "BASE AUDIO", 56: "DISPLAY AUDIO", 204: "NAVIGATION", 205: "NAVIGATION"}}
 
@@ -209,13 +254,21 @@ class ProjectIntegrationTests(unittest.TestCase):
         from automotive_graphrag.source_metadata import SourceMetadataService
 
         answer = "使用電動工具前，先關閉點火開關、拆下電瓶並等待三分鐘，以免氣囊誤爆。[Data: Sources (1)]"
-        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING), evidence(2, "BR.pdf", 2, "2"))
         projects = SimpleNamespace(path_for=self.projects.path_for)
         result, added = with_duplicate_citations(projects, "P1", answer, original, {}, embed=fake_embed)
 
         self.assertEqual(added, [{"document_id": "BR.pdf", "page": 3, "retrieved": False}])
-        self.assertEqual((result[1].document_id, result[1].page, result[1].context_id, result[1].added_by), ("BR.pdf", 3, "3", ADDED_BY))
+        self.assertEqual((result[-1].document_id, result[-1].page, result[-1].context_id, result[-1].added_by), ("BR.pdf", 3, "3", ADDED_BY))
         self.assertEqual(source_score(answer, result, [gold("ACC.pdf", (1,)), gold("BR.pdf", (3,))]), 1.0)
+
+    def test_manuals_the_query_did_not_retrieve_are_not_added(self) -> None:
+        answer = "使用電動工具前，先關閉點火開關、拆下電瓶並等待三分鐘，以免氣囊誤爆。[Data: Sources (1)]"
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
+
+        result, added = with_duplicate_citations(self.projects, "P1", answer, original, {}, embed=fake_embed)
+
+        self.assertEqual((result, added), (original, []))
 
     def test_retrieved_but_uncited_repeat_is_marked(self) -> None:
         answer = "使用電動工具前，先關閉點火開關、拆下電瓶並等待三分鐘，以免氣囊誤爆。[Data: Sources (1)]"
@@ -238,13 +291,13 @@ class ProjectIntegrationTests(unittest.TestCase):
 
     def test_embedding_failure_falls_back_to_english_word_overlap(self) -> None:
         answer = "Switch the ignition OFF, disconnect the battery and wait at least 3 minutes before using power tools. [Data: Sources (1)]"
-        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING),)
+        original = (evidence(1, "ACC.pdf", 1, "1", text=WARNING), evidence(2, "BR.pdf", 2, "2"))
 
         result, added = with_duplicate_citations(self.projects, "P1", answer, original, {}, embed=failing_embed)
 
         self.assertEqual(added[0], {"match_error": "embedding proxy down"})
         self.assertEqual(added[1:], [{"document_id": "BR.pdf", "page": 3, "retrieved": False}])
-        self.assertEqual(result[1].added_by, ADDED_BY)
+        self.assertEqual(result[-1].added_by, ADDED_BY)
 
     def test_page_equivalence_uses_the_pdf_text_layer(self) -> None:
         same = PageEquivalence(self.project)

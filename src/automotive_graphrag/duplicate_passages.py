@@ -6,6 +6,12 @@ two of them. Here every repeated passage is found from the PDF text layers; when
 sentence uses a repeated passage on a cited page, all other pages with that passage are
 added to the citations by code, marked ``added_by="duplicate_passage"``.
 
+Only manuals this query retrieved from are expanded: the SRS power-tool warning is printed in
+about 50 manuals, and listing all of them for a question about six (SM3E Q4 Q0026: 51 pages)
+added no gold page; limited to retrieved manuals the saved Q4/Q5 source scores were unchanged
+and the most pages added to one answer fell from 51 to 7 (2026-12-21, replaces the 11-16
+"list every occurrence" decision).
+
 Pages of other variant chapters of a multi-variant manual (F-58) are not added: only the
 variants the question named or, without a named variant, the first chapter that has the
 passage. Scoring treats pages with the same page text as equivalent (`PageEquivalence`).
@@ -13,7 +19,10 @@ passage. Scoring treats pages with the same page text as equivalent (`PageEquiva
 Answers are written in Traditional Chinese while the manuals are English, so an answer
 sentence is matched to a passage by embedding similarity (`embedded_groups`), not by shared
 words: a repeated passage held by a cited text unit counts as used when an answer sentence
-reaches `ANSWER_SIMILARITY` cosine. The English word overlap of `used_groups` is the fallback
+reaches `ANSWER_SIMILARITY` cosine. Cross-language cosines are low and shift with wording, so a
+passage scoring between `UNCERTAIN_SIMILARITY` and `ANSWER_SIMILARITY` is decided again on the
+answer sentences translated into the manual's language (`TRANSLATED_SIMILARITY`); only those
+answers cost a translation call. The English word overlap of `used_groups` is the fallback
 when the embedding call fails.
 """
 
@@ -58,9 +67,18 @@ CITED_CONTAINMENT = 0.6
 # >= 0.55 were sentences built on the passage; between 0.50 and 0.55 unrelated warnings of the
 # same page appear (engine-oil burn warning 0.539); the SRS power-tool warning scores 0.56.
 ANSWER_SIMILARITY = 0.55
+# Below ANSWER_SIMILARITY but at least this, the sentences are translated and compared again;
+# translated sentences use a passage at TRANSLATED_SIMILARITY. Calibrated on the same answers
+# translated with gpt-6-luna at low effort: every pair the translation accepted scored >= 0.443
+# untranslated; the highest unrelated pair translated was 0.659 (engine-oil burn warning),
+# the SRS power-tool warning 0.79-0.84. Translating only this band translated 36% of answers.
+UNCERTAIN_SIMILARITY = 0.44
+TRANSLATED_SIMILARITY = 0.67
 ANSWER_SENTENCE_MIN_CHARS = 8
 GROUP_TEXT_CHARS = 6000
 Embedder = Callable[[list[str]], Sequence[Sequence[float]]]
+# Answer sentences -> the same sentences in the manual's language, or None when it fails.
+Translator = Callable[[list[str]], "list[str] | None"]
 _STOPWORDS = frozenset(
     "the and for with from that this when then than are was were not all any can may will must into "
     "onto each other only also have has had been use used using before after while which what does "
@@ -223,18 +241,44 @@ def answer_sentences(answer: str) -> list[str]:
     return result
 
 
-def embedded_groups(answer: str, candidates: Sequence[PassageGroup], embed: Embedder) -> list[PassageGroup]:
-    """Candidates an answer sentence is built on, by embedding cosine (one embedding call)."""
+def _unit_rows(vectors: Any) -> Any:
     import numpy as np
 
+    vectors = np.asarray(vectors, dtype=float)
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors / np.where(norms == 0, 1, norms)
+
+
+def embedded_groups(
+    answer: str, candidates: Sequence[PassageGroup], embed: Embedder,
+    translate: Translator | None = None, report: dict[str, Any] | None = None,
+) -> list[PassageGroup]:
+    """Candidates an answer sentence is built on, by embedding cosine.
+
+    One embedding call for the sentences and candidates; when a candidate falls in the
+    uncertain band and `translate` is given, one translation and one more embedding call.
+    `report` receives "translated_sentences" or "translation_error".
+    """
     sentences = answer_sentences(answer)
     if not sentences or not candidates:
         return []
-    vectors = np.asarray(embed(sentences + [group.text[:GROUP_TEXT_CHARS] for group in candidates]), dtype=float)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    vectors = vectors / np.where(norms == 0, 1, norms)
-    similarity = vectors[len(sentences):] @ vectors[:len(sentences)].T
-    return [group for group, row in zip(candidates, similarity) if float(row.max()) >= ANSWER_SIMILARITY]
+    vectors = _unit_rows(embed(sentences + [group.text[:GROUP_TEXT_CHARS] for group in candidates]))
+    passages = vectors[len(sentences):]
+    best = (passages @ vectors[:len(sentences)].T).max(axis=1)
+    used = [float(score) >= ANSWER_SIMILARITY for score in best]
+    uncertain = [index for index, score in enumerate(best) if UNCERTAIN_SIMILARITY <= float(score) < ANSWER_SIMILARITY]
+    if uncertain and translate is not None:
+        translated = translate(sentences)
+        if translated is None or len(translated) != len(sentences):
+            if report is not None:
+                report["translation_error"] = "翻譯失敗，邊界段落依原文相似度判斷"
+        else:
+            if report is not None:
+                report["translated_sentences"] = len(sentences)
+            translated_best = (passages[uncertain] @ _unit_rows(embed(list(translated))).T).max(axis=1)
+            for index, score in zip(uncertain, translated_best):
+                used[index] = float(score) >= TRANSLATED_SIMILARITY
+    return [group for group, keep in zip(candidates, used) if keep]
 
 
 def expansion_locations(
@@ -265,16 +309,45 @@ def expansion_locations(
     return added
 
 
+def _translator_for(answer: str, graph_root: Path, text_units: Any, translate: Translator | None) -> Translator | None:
+    """The translator to use for this answer, or None when answer and manuals share a script."""
+    from .query_translation import document_language_sample, needs_rewrite
+
+    script, excerpt = document_language_sample(graph_root, text_units if _has_text(text_units) else None)
+    if not needs_rewrite(strip_citations(answer), script):
+        return None
+    if translate is not None:
+        return translate
+    import os
+
+    from .connections import API_BASE_ENVIRONMENT_VARIABLE, API_KEY_ENVIRONMENT_VARIABLE
+    from .strategy_routing import StrategyRouter
+
+    base, key = os.environ.get(API_BASE_ENVIRONMENT_VARIABLE, ""), os.environ.get(API_KEY_ENVIRONMENT_VARIABLE)
+    model = os.environ.get("GRAPHRAG_CHAT_MODEL", "")
+    if not (base and key and model):
+        return None
+    router = StrategyRouter()
+    return lambda sentences: router.translate_sentences(sentences, excerpt, model, base, key)[0]
+
+
+def _has_text(text_units: Any) -> bool:
+    return text_units is not None and "text" in getattr(text_units, "columns", ())
+
+
 def with_duplicate_citations(
     projects: Any, project_id: str, answer: str, evidence: Sequence[Any], context: Mapping[str, Any] | None = None,
-    text_units: Any = None, embed: Embedder | None = None,
+    text_units: Any = None, embed: Embedder | None = None, translate: Translator | None = None,
 ) -> tuple[tuple[Any, ...], list[dict[str, Any]]]:
     """Append Evidence for the other pages of repeated passages the answer used.
 
     A page already retrieved but not cited is marked instead of added again. Returns the
     evidence (original items first) and a record of each page whose citation was added; when
     the embedding call fails, the English word overlap is used and a ``match_error`` record
-    is added. `embed` defaults to the index's text-unit embedding model.
+    is added. `embed` defaults to the index's text-unit embedding model. `translate` is used
+    only when the answer and the manuals are in different scripts; without one, a translator
+    on the configured chat model is built (its call is not added to any query's usage).
+    A translation adds a ``translation`` record.
     """
     cited = [item for item in cited_evidence(answer, evidence) if isinstance(getattr(item, "page", None), int)]
     if not cited:
@@ -290,7 +363,14 @@ def with_duplicate_citations(
             from .global_sources import config_embedder
 
             embed = config_embedder(project_path / "graphrag")
-        groups_used = embedded_groups(answer, candidates, embed) if candidates else []
+        if candidates:
+            translate = _translator_for(answer, project_path / "graphrag", text_units, translate)
+            report: dict[str, Any] = {}
+            groups_used = embedded_groups(answer, candidates, embed, translate, report)
+            if report:
+                records.append({"translation": report})
+        else:
+            groups_used = []
     except Exception as exc:  # an embedding failure must not block the answer
         records.append({"match_error": str(exc)})
         groups_used = used_groups(answer, cited_pages, groups)
@@ -298,7 +378,13 @@ def with_duplicate_citations(
         return tuple(evidence), records
     named = ((context or {}).get("variant_selection") or {}).get("named_variants") or {}
     variants = project_variants(project_path, output_directory)
-    locations = expansion_locations(groups_used, cited_pages, variants, named)
+    retrieved_documents = {
+        str(item.document_id) for item in evidence if getattr(item, "source_type", "text_unit") == "text_unit"
+    }
+    locations = [
+        location for location in expansion_locations(groups_used, cited_pages, variants, named)
+        if location[0] in retrieved_documents
+    ]
     if not locations:
         return tuple(evidence), records
     result = list(evidence)

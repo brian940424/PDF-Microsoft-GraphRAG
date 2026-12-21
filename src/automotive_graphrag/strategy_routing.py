@@ -16,9 +16,9 @@ from .answer_prompts import INSUFFICIENT_DATA_PHRASE, INSUFFICIENT_DATA_PHRASE_E
 from .connections import chat_completion_api_params, extract_json_object, llm_request_headers
 from .evaluation.source_scoring import citation_blocks, cited_text_unit_ids
 from .evidence import EvidenceService
-from .llm_usage import ANSWER_CHECK_STAGE, QUERY_REWRITE_STAGE, ROUTING_STAGE, call_record
+from .llm_usage import ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, ROUTING_STAGE, call_record
 from .projects import ProjectError
-from .query_translation import REWRITE_PROMPT
+from .query_translation import REWRITE_PROMPT, TRANSLATE_SENTENCES_PROMPT
 
 
 ROUTABLE_METHODS = ("local", "global", "drift", "basic")
@@ -192,6 +192,25 @@ class StrategyRouter:
         if not isinstance(query, str) or not query.strip():
             return None, tuple(calls)
         return " ".join(query.split()), tuple(calls)
+
+    def translate_sentences(
+        self, sentences: list[str], excerpt: str, model: str, api_base_url: str, api_key: str | None,
+        reasoning_effort: str | None = "low",
+    ) -> tuple[list[str] | None, tuple[dict[str, Any], ...]]:
+        """Translate answer sentences into the manual's language one-to-one, or None on failure."""
+        if not api_key or not sentences:
+            return None, ()
+        calls: list[dict[str, Any]] = []
+        items = "\n".join(f"{index}. {sentence}" for index, sentence in enumerate(sentences, start=1))
+        try:
+            prompt = TRANSLATE_SENTENCES_PROMPT.format(excerpt=excerpt, items=items)
+            response = self._ask(prompt, model, api_base_url, api_key, reasoning_effort, CITATION_TRANSLATION_STAGE, calls)
+        except ProjectError:
+            return None, tuple(calls)
+        translated = response.get("sentences") if isinstance(response, dict) else None
+        if not isinstance(translated, list) or len(translated) != len(sentences):
+            return None, tuple(calls)
+        return [" ".join(str(item).split()) for item in translated], tuple(calls)
 
     def _ask(
         self, prompt: str, model: str, api_base_url: str, api_key: str, reasoning_effort: str | None,
