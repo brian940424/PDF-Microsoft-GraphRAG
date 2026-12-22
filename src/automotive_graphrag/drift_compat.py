@@ -41,6 +41,7 @@ class LocalContextCollector:
 
     def __init__(self) -> None:
         self.contexts: list[dict[str, Any]] = []
+        self.intermediate_answers: list[dict[str, Any]] = []
 
     def __getattr__(self, name: str) -> Any:
         # Other query callbacks (map/reduce/token events) are irrelevant here.
@@ -52,8 +53,41 @@ class LocalContextCollector:
         if isinstance(context, dict):
             self.contexts.append(dict(context))
 
+    def on_reduce_response_start(self, response_state: Any) -> None:
+        # The reduce step only sees these per-action answers, not the passages,
+        # so keeping them shows which step introduced a claim (F-43).
+        try:
+            self.intermediate_answers = intermediate_answers(response_state)
+        except Exception:  # recording must never break the search
+            self.intermediate_answers = []
+
     def merged(self) -> dict[str, Any]:
         return merge_local_contexts(self.contexts)
+
+
+def intermediate_answers(response_state: Any) -> list[dict[str, Any]]:
+    """Each DRIFT action's query and answer as handed to the reduce step, in action order.
+
+    Context records are left out: they are already stored, merged, under ``sources``.
+    """
+    if not isinstance(response_state, dict):
+        return []
+    parents: dict[Any, list[Any]] = {}
+    for edge in response_state.get("edges") or []:
+        if isinstance(edge, dict):
+            parents.setdefault(edge.get("target"), []).append(edge.get("source"))
+    records = []
+    for node in response_state.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        records.append({
+            "id": node.get("id"),
+            "parent_ids": parents.get(node.get("id"), []),
+            "query": node.get("query"),
+            "answer": node.get("answer"),
+            "score": node.get("score"),
+        })
+    return records
 
 
 def merge_local_contexts(contexts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -165,6 +199,8 @@ def run_drift_search(
             merged = collector.merged() if collector.contexts else (context if isinstance(context, dict) else {})
             if primer_reports:
                 merged = {**merged, "drift_primer_reports": primer_reports}
+            if collector.intermediate_answers:
+                merged = {**merged, "drift_intermediate_answers": collector.intermediate_answers}
             return str(answer), merged
         finally:
             query_api.get_drift_search_engine = original_factory
