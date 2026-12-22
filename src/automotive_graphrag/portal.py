@@ -25,7 +25,7 @@ from .evidence_pages import evidence_page_view as shared_evidence_page_view
 from .evidence_pages import no_evidence_page as shared_no_evidence_page
 from .graph_index_cache import GraphIndexManager
 from .projects import Project, ProjectError, ProjectStore
-from .query_graph import build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
+from .query_graph import GRAPH_EVIDENCE_JUMP_JS, build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
 from .querying import QueryResult, QueryService
 from .ui_styles import BASE_CSS
 
@@ -523,7 +523,7 @@ def main() -> None:
     app = create_portal_app()
     # Built after the UI, so the background imports do not race the UI's own imports.
     start_query_preload()
-    app.queue(default_concurrency_limit=1).launch(css=PORTAL_CSS)
+    app.queue(default_concurrency_limit=1).launch(css=PORTAL_CSS, js=GRAPH_EVIDENCE_JUMP_JS)
 
 
 if __name__ == "__main__":

@@ -55,6 +55,33 @@ METHOD_MESSAGES = {
 }
 
 
+# Runs in the Gradio page (not in the graph iframe): the graph's "查看原文" buttons post
+# {type: "graph-evidence", evidenceId: "E7"}; this finds that row in the evidence table, clicks it
+# (which fires the table's own select handler) and scrolls the passage and page preview into view.
+GRAPH_EVIDENCE_JUMP_JS = r"""() => {
+  if (window.__graphEvidenceJump) return;
+  window.__graphEvidenceJump = true;
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "graph-evidence" || !/^E\d+$/.test(String(data.evidenceId || ""))) return;
+    const frame = [...document.querySelectorAll('iframe[title="知識圖譜脈絡"]')]
+      .find((item) => item.contentWindow === event.source);
+    if (!frame) return;
+    if (document.fullscreenElement) document.exitFullscreen();
+    const root = frame.closest(".gradio-container") || document;
+    const wanted = new RegExp("^" + data.evidenceId + "(?!\\d)");
+    const cell = [...root.querySelectorAll("table td, [role=gridcell]")]
+      .find((item) => wanted.test((item.textContent || "").trim()));
+    if (!cell) return;
+    cell.click();
+    setTimeout(() => {
+      const target = document.getElementById("portal-evidence-text") || document.getElementById("admin-evidence-text") || cell;
+      target.scrollIntoView({behavior: "smooth", block: "start"});
+    }, 400);
+  });
+}"""
+
+
 def static_paths() -> list[Path]:
     """Directories Gradio must serve for the graph page's scripts."""
     return [STATIC_DIR]
@@ -172,7 +199,8 @@ def build_query_graph(
 
     Local: the entities, relationships and reports in its context. Global: the reports it read,
     with the main members of the reports the answer rests on (used through the report text).
-    DRIFT: the reports of its primer and follow-up searches (its follow-ups carry no entities).
+    DRIFT: the reports of its primer and follow-up searches (its follow-ups carry no entities, so the
+    members shown inside them come from the index; those of reports the answer did not use start folded).
     Basic uses no graph data.
     """
     method = (method or "").lower()
@@ -192,7 +220,7 @@ def build_query_graph(
         records = _drift_report_records(context, reports)
         if not records:
             return _empty(method, "這筆 DRIFT 紀錄沒有保存起手階段用到的社群報告，子查詢也沒有放入報告。重新提問即可畫出圖譜。")
-        return _community_graph(method, records, cited, cited_units, dataframes, with_members=False)
+        return _community_graph(method, records, cited, cited_units, dataframes, with_members=True, expand_rest=True)
     entities = context_records(context, "entities")
     relationships = context_records(context, "relationships")
     if entities or relationships:
@@ -355,7 +383,7 @@ def _entity_graph(
             "type": node["type"],
             "description": node["description"],
             "degree": node["degree"],
-            "size": round(18 + 26 * (node["degree"] / max_degree) ** 0.5, 1),
+            "size": round(16 + 38 * (node["degree"] / max_degree) ** 0.5, 1),
             "color": type_colors.get(node["type"], OTHER_TYPE_COLOR),
             "related": node["related"],
             "cited": node["cited"],
@@ -481,13 +509,15 @@ def _community_graph(
     cited_units: set[str],
     dataframes: Mapping[str, Any],
     with_members: bool,
+    expand_rest: bool = False,
 ) -> dict[str, Any]:
     """Reports as regions nested by the community hierarchy (Global, DRIFT).
 
     A report is related to the answer when the answer cites it, or when its community holds an
     entity extracted from a cited passage (Global answers are rewritten onto source passages, F-70).
     ``with_members`` (Global) puts the main members of each related report inside its region: the
-    model read about them in the report text, not as entity records.
+    model read about them in the report text, not as entity records. ``expand_rest`` also prepares the
+    members of the unrelated reports, marked ``collapsed`` so the page keeps them folded until clicked.
     """
     ordered = sorted(
         report_records,
@@ -525,7 +555,7 @@ def _community_graph(
             "community": community,
             "level": int(_number(row.get("level"), 0)),
             "rank": rank,
-            "size": round(40 + 50 * rank / max_rank, 1),
+            "size": round(64 + 56 * rank / max_rank, 1),
             "summary": _clip(item.get("content") or item.get("summary") or report_row.get("summary"), SUMMARY_LIMIT),
             "cited": community in cited["reports"],
             "related": community in cited["reports"] or community in touched,
@@ -543,10 +573,11 @@ def _community_graph(
         elements.append({"data": data, "classes": " ".join(classes)})
 
     member_elements, legend = (
-        _report_members(elements, rows, passage_uuids, dataframes) if with_members else ([], [])
+        _report_members(elements, rows, passage_uuids, dataframes, expand_rest) if with_members else ([], [])
     )
     elements += member_elements
-    parents = {element["data"].get("parent") for element in elements}
+    folded = {element["data"]["id"] for element in elements if element["data"].get("collapsed")}
+    parents = {element["data"].get("parent") for element in elements if element["data"]["id"] not in folded}
     for element in elements:
         if element["data"]["id"] in parents:
             element["classes"] += " region"
@@ -555,8 +586,10 @@ def _community_graph(
         "reports": len(kept),
         "cited_reports": sum(item["data"]["cited"] for item in reports_only),
         "related_reports": sum(item["data"]["related"] for item in reports_only),
-        "entities": sum(item["data"]["kind"] == "entity" for item in elements),
-        "relationships": sum(item["data"]["kind"] == "relationship" for item in elements),
+        "entities": sum(item["data"]["kind"] == "entity" and not item["data"].get("collapsed") for item in elements),
+        "relationships": sum(
+            item["data"]["kind"] == "relationship" and not item["data"].get("collapsed") for item in elements),
+        "folded_entities": sum(item["data"]["kind"] == "entity" and bool(item["data"].get("collapsed")) for item in elements),
     }
     return {
         "mode": "community", "method": method, "elements": elements, "stats": stats,
@@ -569,12 +602,23 @@ def _report_members(
     community_rows: dict[str, dict[str, Any]],
     passage_uuids: set[str],
     dataframes: Mapping[str, Any],
+    expand_rest: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Main members of each related report, each entity placed once in the deepest such report."""
+    """Main members of each related report, each entity placed once in the deepest such report.
+
+    With ``expand_rest`` the unrelated reports get members too (after the related ones, so the
+    entity cap cuts them first); those are marked ``collapsed`` for the page to fold.
+    """
     focus = sorted(
         (element["data"] for element in report_elements if element["data"]["related"]),
         key=lambda data: data["level"], reverse=True,
     )
+    if expand_rest:
+        focus += sorted(
+            (element["data"] for element in report_elements if not element["data"]["related"]),
+            key=lambda data: (data["level"], data["rank"]), reverse=True,
+        )
+    related_regions = {element["data"]["id"] for element in report_elements if element["data"]["related"]}
     wanted: set[str] = set()
     for data in focus:
         wanted.update(_id_list(community_rows.get(data["community"], {}).get("entity_ids")))
@@ -606,15 +650,17 @@ def _report_members(
         title_to_id[str(row.get("title"))] = node_id
         related = uuid in passage_uuids
         kind_type = str(row.get("type") or "未知類型")
+        folded = region not in related_regions
         elements.append({
             "data": {
                 "id": node_id, "kind": "entity", "label": str(row.get("title") or ""), "type": kind_type,
                 "description": _clip(row.get("description"), DESCRIPTION_LIMIT),
                 "degree": int(_number(row.get("degree"), 0)),
-                "size": round(16 + 22 * (_number(row.get("degree"), 0) / max_degree) ** 0.5, 1),
+                "size": round(16 + 34 * (_number(row.get("degree"), 0) / max_degree) ** 0.5, 1),
                 "color": type_colors.get(kind_type, OTHER_TYPE_COLOR),
                 "related": related, "cited": False, "in_context": False, "indirect": True,
                 "hrid": str(row.get("human_readable_id")), "pages": [], "page_count": 0, "parent": region,
+                **({"collapsed": True} if folded else {}),
             },
             "classes": "entity indirect " + ("related" if related else "unrelated"),
         })
@@ -624,8 +670,13 @@ def _report_members(
         subset = relationships[relationships["source"].astype(str).isin(titles)
                                & relationships["target"].astype(str).isin(titles)]
         max_weight = max((_number(value, 1.0) for value in subset.get("weight", [])), default=1.0) or 1.0
+        folded_titles = {
+            title for title, node_id in title_to_id.items()
+            if any(e["data"]["id"] == node_id and e["data"].get("collapsed") for e in elements)
+        }
         for row in subset.to_dict("records"):
             description = _clip(row.get("description"), DESCRIPTION_LIMIT)
+            hidden = str(row["source"]) in folded_titles or str(row["target"]) in folded_titles
             elements.append({
                 "data": {
                     "id": f"r{row.get('human_readable_id')}", "kind": "relationship",
@@ -636,6 +687,7 @@ def _report_members(
                     "related": False, "cited": False, "indirect": True,
                     "hrid": str(row.get("human_readable_id")),
                     "source_label": str(row["source"]), "target_label": str(row["target"]),
+                    **({"collapsed": True} if hidden else {}),
                 },
                 "classes": "relationship indirect unrelated",
             })
@@ -668,7 +720,7 @@ def query_graph_iframe(graph: Mapping[str, Any] | None) -> str:
         return _placeholder(str(graph.get("message") or "沒有可畫的圖譜資料。"))
     page = html.escape(render_query_graph_page(graph), quote=True)
     return (
-        f'<iframe title="知識圖譜脈絡" srcdoc="{page}" '
+        f'<iframe title="知識圖譜脈絡" srcdoc="{page}" allowfullscreen '
         f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc">'
         "</iframe>"
     )
@@ -685,13 +737,14 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;color:#1f2937;background:#f8fafc}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;color:#1f2937;background:#f8fafc}
+body{display:flex;flex-direction:column}
 #bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid #e5e7eb;background:#fff;font-size:13px}
 #bar input[type=search]{width:220px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px}
 #bar button{padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:13px}
 #bar button:hover{background:#f1f5f9}
 #stats{color:#64748b;margin-left:auto}
-#wrap{position:relative;height:calc(100% - 45px)}
+#wrap{position:relative;flex:1 1 auto;min-height:0}
 #cy{position:absolute;inset:0 300px 0 0}
 #panel{position:absolute;top:0;right:0;bottom:0;width:300px;overflow:auto;padding:12px 14px;border-left:1px solid #e5e7eb;background:#fff;font-size:13px;line-height:1.55}
 #panel h3{margin:0 0 4px;font-size:15px}
@@ -706,6 +759,18 @@ html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI","N
 #legend span{display:inline-flex;align-items:center;gap:4px}
 #legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
 #error{display:none;padding:24px;color:#991b1b}
+#bar select{padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:13px}
+#bar button:disabled,#bar select:disabled{opacity:.45;cursor:default}
+#bar .sep{width:1px;height:20px;background:#e2e8f0}
+#hint{padding:5px 12px;border-bottom:1px solid #e5e7eb;background:#f1f5f9;color:#475569;font-size:12px}
+#tip{position:absolute;z-index:20;display:none;max-width:320px;padding:4px 8px;border-radius:6px;background:rgba(15,23,42,.92);color:#fff;font-size:12px;line-height:1.4;pointer-events:none}
+#legend span.filter{cursor:pointer;user-select:none}
+#legend span.off{opacity:.35;text-decoration:line-through}
+#panel button.act{display:block;margin:8px 0;padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:12px}
+@keyframes ripple{from{transform:translate(-50%,-50%) scale(.2);opacity:.55}to{transform:translate(-50%,-50%) scale(1);opacity:0}}
+.ripple{position:absolute;z-index:15;width:90px;height:90px;border-radius:50%;border:3px solid #3b82f6;background:rgba(59,130,246,.18);pointer-events:none;animation:ripple .6s ease-out forwards}
+#panel button.act:hover{background:#f1f5f9}
+#panel button.act.primary{background:#2563eb;border-color:#2563eb;color:#fff}
 #panel .note{margin:0 0 10px;padding:6px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e}
 </style>
 __SCRIPTS__
@@ -715,12 +780,21 @@ __SCRIPTS__
   <input type="search" id="search" list="labels" placeholder="搜尋實體或社群，按 Enter 定位">
   <datalist id="labels"></datalist>
   <button id="fit" type="button">回到全圖</button>
+  <span class="sep"></span>
+  <label title="點選項目後，只留下它和附近的項目">聚焦範圍
+    <select id="depth"><option value="1">1 層鄰居</option><option value="2">2 層鄰居</option><option value="3">3 層鄰居</option></select>
+  </label>
+  <button id="unfocus" type="button" disabled>取消聚焦</button>
+  <span class="sep"></span>
+  <button id="fullscreen" type="button" title="放大到整個畫面（Esc 離開）">全螢幕</button>
   <button id="export-svg" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 SVG</button>
   <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 PNG</button>
   <span id="stats"></span>
 </div>
+<div id="hint">怎麼看：灰色是這次一起查到、但答案沒用到的；橘框是答案用到的內容；紅框是答案直接引用的。點項目看詳情，滑鼠移過去會亮出相鄰項目。</div>
 <div id="wrap">
   <div id="cy"></div>
+  <div id="tip"></div>
   <aside id="panel"></aside>
   <canvas id="minimap" width="360" height="240"></canvas>
   <div id="legend"></div>
@@ -742,27 +816,31 @@ __SCRIPTS__
   var stats = graph.stats || {};
 
   var style = [
-    {selector: "node", style: {"label": "data(label)", "font-size": 10, "min-zoomed-font-size": 7,
+    {selector: "node", style: {"label": function (n) {
+        var c = n.data("foldedCount");
+        return n.data("label") + (c ? "\n＋" + c + " 個成員" : "");
+      }, "font-size": 11, "min-zoomed-font-size": 6,
       "color": "#1f2937", "text-outline-color": "#fff", "text-outline-width": 2, "text-wrap": "ellipsis", "text-max-width": 140}},
     {selector: "node.entity", style: {"width": "data(size)", "height": "data(size)", "background-color": "data(color)",
-      "text-valign": "bottom", "text-margin-y": 3, "border-width": 0}},
+      "text-valign": "bottom", "text-margin-y": 3, "border-width": 0, "text-max-width": 150}},
     {selector: "node.entity.unrelated", style: {"opacity": 0.35}},
     {selector: "node.entity.outside", style: {"background-opacity": 0.35, "border-width": 1, "border-style": "dashed", "border-color": "#64748b"}},
     {selector: "node.entity.related", style: {"border-width": 2.5, "border-color": "#f59e0b"}},
     {selector: "node.entity.cited", style: {"border-width": 4, "border-color": "#dc2626"}},
     {selector: "node.report", style: {"shape": "round-rectangle", "width": "data(size)", "height": "data(size)",
-      "background-color": "data(color)", "background-opacity": 0.55, "text-valign": "center", "text-wrap": "wrap",
-      "text-max-width": "data(size)", "font-size": 9, "min-zoomed-font-size": 6, "border-width": 1, "border-color": "data(color)"}},
-    {selector: "node.report.unrelated", style: {"opacity": 0.7}},
-    {selector: "node.report.related", style: {"border-width": 3, "border-color": "#f59e0b"}},
+      "background-color": "#cbd5e1", "background-opacity": 0.8, "text-valign": "center", "text-wrap": "wrap",
+      "text-max-width": function (n) { return n.data("size") - 10; }, "font-size": function (n) { return reportFont(); },
+      "min-zoomed-font-size": 5, "border-width": 1.5, "border-color": "#94a3b8"}},
+    {selector: "node.report.related", style: {"background-color": "#fde68a", "border-width": 3, "border-color": "#f59e0b"}},
     {selector: "node.report.primer", style: {"border-width": 3, "border-style": "double", "border-color": "#1e3a8a"}},
-    {selector: "node.report.cited", style: {"border-width": 4, "border-color": "#dc2626", "background-opacity": 0.85}},
-    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "data(color)",
-      "background-opacity": 0.08, "border-width": 1.5, "border-style": "dashed", "border-color": "data(color)",
-      "text-valign": "top", "text-halign": "center", "font-size": 18, "font-weight": 600, "min-zoomed-font-size": 5,
-      "color": "#334155", "padding": 18, "text-max-width": 400}},
-    {selector: "node.region.related", style: {"border-style": "solid", "border-width": 2.5, "border-color": "#f59e0b"}},
-    {selector: "node.region.cited", style: {"border-style": "solid", "border-width": 3, "background-opacity": 0.14}},
+    {selector: "node.report.cited", style: {"background-color": "#fecaca", "border-width": 4, "border-color": "#dc2626", "background-opacity": 0.95}},
+    {selector: "node.report.expandable", style: {"border-style": "dashed"}},
+    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "#94a3b8",
+      "background-opacity": 0.1, "border-width": 1.5, "border-style": "dashed", "border-color": "#94a3b8",
+      "text-valign": "top", "text-halign": "center", "text-wrap": "wrap", "font-size": function (n) { return regionFont(); },
+      "font-weight": 600, "min-zoomed-font-size": 5, "color": "#334155", "padding": 18, "text-max-width": 360}},
+    {selector: "node.region.related", style: {"border-style": "solid", "border-width": 2.5, "border-color": "#f59e0b", "background-color": "#fde68a", "background-opacity": 0.18}},
+    {selector: "node.region.cited", style: {"border-style": "solid", "border-width": 3, "background-color": "#fecaca", "background-opacity": 0.25}},
     {selector: "node.region.empty", style: {"width": 120, "height": 50, "text-valign": "center", "font-size": 12}},
     {selector: "node.report.cited, node.region.cited", style: {"border-color": "#dc2626", "border-width": 4, "border-style": "solid"}},
     {selector: "edge", style: {"width": "data(width)", "line-color": "#cbd5e1", "curve-style": "bezier",
@@ -772,26 +850,70 @@ __SCRIPTS__
     {selector: "edge.related", style: {"line-color": "#f59e0b"}},
     {selector: "edge.cited", style: {"line-color": "#dc2626"}},
     {selector: ".hidden", style: {"display": "none"}},
+    {selector: ".dim", style: {"opacity": 0.07, "events": "no"}},
+    {selector: ".faded", style: {"opacity": 0.12}},
     {selector: ":selected", style: {"overlay-color": "#2563eb", "overlay-opacity": 0.18, "overlay-padding": 6}},
     {selector: ".focus", style: {"overlay-color": "#2563eb", "overlay-opacity": 0.12, "overlay-padding": 4}}
   ];
 
-  var cy = cytoscape({container: document.getElementById("cy"), elements: graph.elements, style: style,
-    minZoom: 0.05, maxZoom: 4, boxSelectionEnabled: false});
+  // Members of reports the answer did not use start folded: they are kept here until the report is clicked.
+  var foldedNodes = {}, foldedEdges = [], initial = [];
+  graph.elements.forEach(function (item) {
+    var d = item.data;
+    if (!d.collapsed) { initial.push(item); return; }
+    if (d.kind === "relationship") { foldedEdges.push(item); return; }
+    (foldedNodes[d.parent] = foldedNodes[d.parent] || []).push(item);
+  });
+  initial.forEach(function (item) {
+    var count = (foldedNodes[item.data.id] || []).length;
+    if (count) { item.data.foldedCount = count; item.classes = (item.classes || "") + " expandable"; }
+  });
 
-  function layout(eles, done) {
-    var run = eles.layout({name: "fcose", quality: "default", animate: false, randomize: true,
+  // Label sizes follow the zoom so names stay readable when the whole map is in view.
+  var zoomNow = 1;
+  function reportFont() { return Math.min(16, Math.max(11, 6.5 / zoomNow)); }
+  function regionFont() { return Math.min(44, Math.max(16, 11 / zoomNow)); }
+  var cy = cytoscape({container: document.getElementById("cy"), elements: initial, style: style,
+    minZoom: 0.05, maxZoom: 4, boxSelectionEnabled: false});
+  var lastBucket = 0;
+  cy.on("zoom", function () {
+    zoomNow = cy.zoom();
+    var bucket = Math.round(Math.log(zoomNow) / Math.log(1.25));
+    if (bucket !== lastBucket) { lastBucket = bucket; cy.style().update(); }
+  });
+
+  function layout(eles, done, keep) {
+    var run = eles.layout({name: "fcose", quality: "default", animate: false, randomize: !keep,
       nodeRepulsion: isEntity ? 7000 : 4500, idealEdgeLength: 80, nestingFactor: 0.12, gravity: 0.3,
       packComponents: true, nodeDimensionsIncludeLabels: true, numIter: 2500, tile: true});
     if (done) run.one("layoutstop", done);
     run.run();
   }
   var MAX_FIT_ZOOM = 1.4;
+  var userMoved = false;
   function fit(eles) {
     eles = eles || cy.elements(":visible");
-    cy.fit(eles, 30);
+    userMoved = false;
+    cy.fit(eles, 48);
     // A few nodes would otherwise fill the frame at maximum zoom.
     if (cy.zoom() > MAX_FIT_ZOOM) { cy.zoom(MAX_FIT_ZOOM); cy.center(eles); }
+  }
+
+  // The frame may be laid out after the graph is drawn (hidden section, fullscreen): refit until the person moves it.
+  var cyBox = document.getElementById("cy");
+  ["wheel", "mousedown", "touchstart"].forEach(function (name) {
+    cyBox.addEventListener(name, function () { userMoved = true; }, {passive: true});
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    var resizeTimer = null;
+    new ResizeObserver(function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        cy.resize();
+        if (!userMoved && !focusRoot) fit();
+        drawMinimap();
+      }, 120);
+    }).observe(cyBox);
   }
 
   // ---------- 只看與回答相關 ----------
@@ -832,18 +954,29 @@ __SCRIPTS__
     parts.push("社群報告 " + stats.reports + "（回答引用 " + stats.cited_reports + "，與回答相關 " + stats.related_reports + "）");
     if (stats.entities) parts.push("成員實體 " + stats.entities + "、關係 " + stats.relationships + "（透過報告間接使用）");
   }
+  if (stats.folded_entities) parts.push("另有 " + stats.folded_entities + " 個成員收合中（點灰色社群展開）");
   if (graph.truncated) parts.push("已截斷 " + graph.truncated + " 個");
   document.getElementById("stats").textContent = parts.join("｜");
 
   // ---------- 圖例 ----------
   var legend = document.getElementById("legend");
-  function legendItem(color, text, ring) {
+  function legendItem(color, text, ring, type) {
     var span = document.createElement("span"), dot = document.createElement("i");
     dot.style.background = ring ? "#fff" : color;
     if (ring) dot.style.border = "2.5px solid " + color;
     span.appendChild(dot); span.appendChild(document.createTextNode(text)); legend.appendChild(span);
+    if (type != null) {
+      // Click a type to hide or show every entity of it (display only: nothing is re-laid out).
+      span.className = "filter"; span.title = "點一下隱藏／顯示這個類型";
+      span.addEventListener("click", function () {
+        var off = span.classList.toggle("off");
+        cy.nodes(".entity").filter(function (n) { return n.data("type") === type; }).toggleClass("hidden", off);
+        drawMinimap();
+      });
+    }
   }
-  (graph.legend || []).forEach(function (item) { legendItem(item.color, item.label); });
+  (graph.legend || []).forEach(function (item) { legendItem(item.color, item.label, false, item.label); });
+  legendItem("#cbd5e1", "灰色：查到但答案沒用到");
   legendItem("#dc2626", "回答直接引用", true);
   if (isEntity) legendItem("#f59e0b", "出處段落被回答引用", true);
   else legendItem("#f59e0b", "含有回答引用段落中的實體", true);
@@ -857,14 +990,18 @@ __SCRIPTS__
     panel.innerHTML = "";
     if (graph.message) panel.appendChild(el("p", graph.message, "note"));
     var intros = {
-      entity: "區域是 context 中的社群報告，圓點是實體，連線是關係；沒有放進社群報告的實體不在任何區域內。紅框表示回答直接引用，橘框表示它的出處段落被回答引用；淡色的是只在 context 中、與回答無關的項目。",
-      global: "Global 只讀社群報告，不直接讀實體與關係。方塊大小代表報告的重要度（rank），外框表示上層社群。紅框是回答引用的報告，橘框是含有回答引用段落中實體的報告；這些報告區域內的圓點是該社群的主要成員，模型是透過報告內容間接用到它們。",
-      drift: "DRIFT 先依題目相似度挑出幾份社群報告起手（深色外框），再把子問題交給 Local Search；子查詢沒有放入實體與關係，所以這裡只畫社群報告。紅框是回答引用的報告，橘框是含有回答引用段落中實體的報告。"
+      entity: "大方框是主題群組（社群報告），圓點是零件、故障碼等項目，連線是它們之間的關係。紅框是答案直接引用的；橘框是答案引用的手冊段落有提到它；淡色的只是一起查到、答案沒用到。圓點越大代表和越多項目有關。",
+      global: "Global 只讀各主題群組的摘要。方塊越大代表這個群組越重要。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組；群組裡的圓點是這個主題的主要項目，模型是透過群組摘要間接用到它們。",
+      drift: "DRIFT 會先挑幾個和問題最像的主題群組（深藍雙線框）起手，再追問細節。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組。虛線的灰色群組裡還有成員，點一下群組再按「展開成員」即可查看。"
     };
     panel.appendChild(el("h3", isEntity ? "這次回答用到的圖譜" : "這次回答用到的社群報告"));
     panel.appendChild(el("p", isEntity ? intros.entity : (intros[graph.method] || intros.global), "muted"));
-    panel.appendChild(el("p", "滾輪縮放、拖曳平移；拉遠只顯示社群名稱，拉近才顯示實體與關係說明。點選任一項目查看詳情。", "muted"));
+    panel.appendChild(el("p", "滾輪縮放、拖曳平移；點一個項目看詳情，再按「只看它和鄰居」可以聚焦；點下方圖例的類型可以隱藏或顯示。", "muted"));
   }
+  function action(text, handler, primary) {
+    var b = el("button", text, "act" + (primary ? " primary" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
+  }
+  function evidenceId(label) { var m = /^(E\d+)\s/.exec(label); return m ? m[1] : ""; }
   function show(ele) {
     var d = ele.data();
     panel.innerHTML = "";
@@ -883,12 +1020,19 @@ __SCRIPTS__
       panel.appendChild(el("strong", "本次檢索到的出處"));
       if (d.pages && d.pages.length) {
         var list = el("ul");
-        d.pages.forEach(function (page) { list.appendChild(el("li", page)); });
+        d.pages.forEach(function (page) {
+          var item = el("li", page + " "), id = evidenceId(page);
+          if (id && window.parent !== window) {
+            item.appendChild(action("查看原文", function () { window.parent.postMessage({type: "graph-evidence", evidenceId: id}, "*"); }));
+          }
+          list.appendChild(item);
+        });
         if (d.page_count > d.pages.length) list.appendChild(el("li", "另有 " + (d.page_count - d.pages.length) + " 筆"));
         panel.appendChild(list);
       } else {
         panel.appendChild(el("p", "這個實體的出處段落都不在本次 Evidence 中。", "muted"));
       }
+      panel.appendChild(action("只看它和鄰居", function () { focusOn(ele); }, true));
       var neighbors = ele.connectedEdges(":visible");
       if (neighbors.length) {
         panel.appendChild(el("strong", "關係（" + neighbors.length + "）"));
@@ -907,6 +1051,7 @@ __SCRIPTS__
       else if (d.related) rtags.appendChild(tag("出處段落被回答引用", "warm"));
       panel.appendChild(rtags);
       panel.appendChild(el("p", d.description, "desc"));
+      panel.appendChild(action("只看這條關係的兩端", function () { focusOn(ele.connectedNodes()); }, true));
     } else {
       panel.appendChild(el("h3", d.label));
       var ctags = el("div");
@@ -918,12 +1063,173 @@ __SCRIPTS__
       else if (d.related) ctags.appendChild(tag("含有回答引用段落中的實體", "warm"));
       panel.appendChild(ctags);
       if (d.kind === "region") panel.appendChild(el("p", "本圖中的成員實體：" + (d.member_count || 0), "muted"));
+      if (foldedNodes[d.id] && foldedNodes[d.id].length) {
+        panel.appendChild(action("展開成員（" + foldedNodes[d.id].length + "）", function () { expand(ele); }, true));
+      } else if (ele.isParent() && ele.children(".entity.indirect").length) {
+        panel.appendChild(action("收合成員", function () { collapse(ele); }));
+      }
+      panel.appendChild(action("只看它和鄰居", function () { focusOn(ele); }, !foldedNodes[d.id]));
       if (d.summary) panel.appendChild(el("p", d.summary, "desc"));
     }
   }
   intro();
   cy.on("tap", "node, edge", function (event) { show(event.target); });
   cy.on("tap", function (event) { if (event.target === cy) { intro(); cy.elements().unselect(); } });
+
+  // ---------- 聚焦、懸停高亮、提示 ----------
+  var focusRoot = null, unfocusBtn = document.getElementById("unfocus"), depthSel = document.getElementById("depth");
+  function neighborhood(eles, depth) {
+    var set = eles.union(eles.descendants()).union(eles.ancestors());
+    var frontier = eles.union(eles.descendants());
+    for (var i = 0; i < depth; i++) {
+      var nb = frontier.neighborhood().nodes().filter(":visible");
+      set = set.union(nb).union(nb.ancestors());
+      frontier = nb;
+    }
+    var nodes = set.nodes();
+    return set.union(nodes.edgesWith(nodes));
+  }
+  function focusOn(eles) {
+    focusRoot = eles;
+    cy.elements().removeClass("dim faded");
+    var set = neighborhood(eles, parseInt(depthSel.value, 10) || 1);
+    cy.elements().not(set).addClass("dim");
+    unfocusBtn.disabled = false;
+    cy.animate({fit: {eles: set.nodes(), padding: 60}, duration: 350});
+    if (cy.zoom() > MAX_FIT_ZOOM) cy.zoom(MAX_FIT_ZOOM);
+    userMoved = true;
+  }
+  function unfocus() {
+    focusRoot = null; unfocusBtn.disabled = true;
+    cy.elements().removeClass("dim faded");
+    fit(); drawMinimap();
+  }
+  unfocusBtn.addEventListener("click", unfocus);
+  depthSel.addEventListener("change", function () { if (focusRoot) focusOn(focusRoot); });
+
+  var tip = document.getElementById("tip");
+  cy.on("mouseover", "node, edge", function (event) {
+    var ele = event.target, d = ele.data();
+    if (ele.isNode() && !ele.isParent() && !focusRoot) {
+      var nb = ele.closedNeighborhood().union(ele.ancestors());
+      cy.elements().not(nb).addClass("faded");
+    }
+    var text = d.kind === "relationship" ? d.source_label + " → " + d.target_label : d.label;
+    if (d.type) text += "（" + d.type + "）";
+    if (d.foldedCount) text += "｜點一下可展開 " + d.foldedCount + " 個成員";
+    tip.textContent = text; tip.style.display = "block";
+  });
+  cy.on("mousemove", "node, edge", function (event) {
+    var pos = event.renderedPosition;
+    tip.style.left = Math.min(pos.x + 14, cyBox.clientWidth - 200) + "px";
+    tip.style.top = (pos.y + 14) + "px";
+  });
+  cy.on("mouseout", "node, edge", function () { cy.elements().removeClass("faded"); tip.style.display = "none"; });
+
+  // ---------- 互動手感：點擊波紋、平滑聚到點上、拖曳牽動鄰居、輕微飄動 ----------
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function ripple(pos) {
+    var dot = document.createElement("div");
+    dot.className = "ripple"; dot.style.left = pos.x + "px"; dot.style.top = pos.y + "px";
+    cyBox.parentNode.appendChild(dot);
+    setTimeout(function () { dot.remove(); }, 650);
+  }
+  cy.on("tap", function (event) {
+    var pos = event.renderedPosition || (event.target !== cy && event.target.isNode && event.target.isNode() ? event.target.renderedPosition() : null);
+    if (!reduceMotion && pos) ripple(pos);
+  });
+  // Tapping an item glides the view to it (zooming in a little when the map is far out).
+  cy.on("tap", "node", function (event) {
+    var node = event.target;
+    if (focusRoot) return;
+    userMoved = true;
+    var zoom = Math.max(cy.zoom(), node.isParent() ? Math.min(cy.zoom() * 1.3, 1.1) : 1.1);
+    cy.animate({zoom: zoom, center: {eles: node}}, {duration: reduceMotion ? 0 : 450, easing: "ease-in-out-cubic"});
+  });
+  // Double-tap empty space to zoom in on that spot.
+  cy.on("dbltap", function (event) {
+    if (event.target !== cy) return;
+    userMoved = true;
+    cy.animate({zoom: {level: Math.min(cy.zoom() * 1.8, 4), renderedPosition: event.renderedPosition || {x: cy.width() / 2, y: cy.height() / 2}}},
+      {duration: reduceMotion ? 0 : 350, easing: "ease-out-cubic"});
+  });
+  // Dragging an item pulls its neighbours along a little, like a springy net.
+  var dragLast = null;
+  cy.on("grab", "node", function (event) { dragLast = {x: event.target.position("x"), y: event.target.position("y")}; });
+  cy.on("drag", "node", function (event) {
+    var node = event.target;
+    if (!dragLast || node.isParent()) return;
+    var dx = node.position("x") - dragLast.x, dy = node.position("y") - dragLast.y;
+    dragLast = {x: node.position("x"), y: node.position("y")};
+    node.neighborhood().nodes().filter(function (n) { return !n.isParent() && !n.grabbed(); }).forEach(function (n) {
+      n.position({x: n.position("x") + dx * 0.25, y: n.position("y") + dy * 0.25});
+    });
+  });
+  cy.on("free", "node", function () { dragLast = null; });
+  // A slow, small drift of every free item so the map feels alive; paused while dragging, focused or hidden.
+  var driftNodes = null, driftStart = performance.now(), lastDrift = 0, dragging2 = false;
+  cy.on("grab", function () { dragging2 = true; }); cy.on("free", function () { dragging2 = false; });
+  function drift(now) {
+    requestAnimationFrame(drift);
+    if (reduceMotion || document.hidden || dragging2 || focusRoot || now - lastDrift < 40) return;
+    lastDrift = now;
+    var t = (now - driftStart) / 1000;
+    cy.batch(function () {
+      cy.nodes().forEach(function (n) {
+        if (n.isParent() || n.grabbed()) return;
+        var seed = n._drift || (n._drift = {a: Math.random() * 6.28, b: Math.random() * 6.28, dx: 0, dy: 0});
+        var nx = Math.sin(t * 0.6 + seed.a) * 2.2, ny = Math.cos(t * 0.5 + seed.b) * 2.2;
+        var p = n.position();
+        n.position({x: p.x + (nx - seed.dx), y: p.y + (ny - seed.dy)});
+        seed.dx = nx; seed.dy = ny;
+      });
+    });
+  }
+  requestAnimationFrame(drift);
+
+  // ---------- 展開／收合社群成員 ----------
+  function flushEdges() {
+    foldedEdges = foldedEdges.filter(function (item) {
+      var d = item.data;
+      if (cy.getElementById(d.source).empty() || cy.getElementById(d.target).empty()) return true;
+      cy.add(item); return false;
+    });
+  }
+  function expand(report) {
+    var id = report.id(), items = foldedNodes[id];
+    if (!items || !items.length) return;
+    var at = report.position();
+    items.forEach(function (item, i) {
+      item.position = {x: at.x + 30 * Math.cos(i), y: at.y + 30 * Math.sin(i)};
+    });
+    cy.add(items);
+    delete foldedNodes[id];
+    report.data("foldedCount", 0).removeClass("expandable").addClass("region");
+    flushEdges();
+    layout(cy.elements(), function () { cy.animate({fit: {eles: report, padding: 90}, duration: 350}); drawMinimap(); }, true);
+    show(report);
+    userMoved = true;
+  }
+  function collapse(report) {
+    var kids = report.children(".entity.indirect");
+    if (!kids.length) return;
+    foldedEdges = foldedEdges.concat(kids.connectedEdges().map(function (e) { return {group: "edges", data: e.data(), classes: e.classes().join(" ")}; }));
+    foldedNodes[report.id()] = kids.map(function (n) { return {group: "nodes", data: n.data(), classes: n.classes().join(" ")}; });
+    var count = kids.length;
+    cy.remove(kids);
+    report.data("foldedCount", count).addClass("expandable");
+    if (!report.isParent()) report.removeClass("region");
+    layout(cy.elements(), function () { drawMinimap(); }, true);
+    show(report);
+  }
+
+  // ---------- 全螢幕 ----------
+  var fsBtn = document.getElementById("fullscreen");
+  if (!(window.frameElement && window.frameElement.requestFullscreen)) fsBtn.style.display = "none";
+  fsBtn.addEventListener("click", function () {
+    var host = window.parent.document;
+    if (host.fullscreenElement) host.exitFullscreen(); else window.frameElement.requestFullscreen();
+  });
 
   // ---------- 搜尋定位 ----------
   var labels = document.getElementById("labels");
@@ -1052,7 +1358,7 @@ __SCRIPTS__
     cy.nodes(":visible").forEach(function (node) {
       var b = node.boundingBox({includeLabels: false});
       ctx.globalAlpha = node.isParent() ? 0.15 : 0.9;
-      ctx.fillStyle = node.data("color") || "#64748b";
+      ctx.fillStyle = node.data("color") || node.style("background-color") || "#64748b";
       if (node.isParent() || node.hasClass("report")) {
         ctx.fillRect(ox + b.x1 * scale, oy + b.y1 * scale, b.w * scale, b.h * scale);
       } else {

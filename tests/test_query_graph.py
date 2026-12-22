@@ -209,7 +209,7 @@ class CommunityGraphTests(unittest.TestCase):
         self.assertEqual(graph["mode"], "empty")
         self.assertIn("重新提問", graph["message"])
 
-    def test_drift_draws_primer_and_follow_up_reports_only(self) -> None:
+    def test_drift_draws_primer_and_follow_up_reports_with_folded_members(self) -> None:
         context = {"entities": [], "sources": [{"id": "101", "text": "x"}],
                    "reports": [{"id": "2", "title": "Wipers", "content": "w"}],
                    "drift_primer_reports": [{"id": "1", "order": 1}, {"id": "2", "order": 2}]}
@@ -217,7 +217,19 @@ class CommunityGraphTests(unittest.TestCase):
                                   [evidence("tu1", cited=True)])
 
         self.assertEqual(graph["mode"], "community")
-        self.assertEqual(graph["stats"]["entities"], 0)
+        reports = [item for item in graph["elements"] if item["data"]["kind"] == "report"]
+        self.assertEqual({item["data"]["id"] for item in reports}, {"c1", "c2"})  # no other report is invented
+        # Members of the related report are drawn; those of the unrelated one wait folded for a click.
+        self.assertEqual(graph["stats"]["entities"], 3)
+        self.assertEqual(graph["stats"]["folded_entities"], 1)
+        self.assertEqual(element(graph, "e1")["data"]["parent"], "c1")
+        self.assertNotIn("collapsed", element(graph, "e1")["data"])
+        self.assertTrue(element(graph, "e4")["data"]["collapsed"])
+        self.assertEqual(element(graph, "e4")["data"]["parent"], "c2")
+        self.assertTrue(element(graph, "r12")["data"]["collapsed"])  # an edge to a folded member folds too
+        self.assertNotIn("collapsed", element(graph, "r10")["data"])
+        self.assertNotIn("region", element(graph, "c2")["classes"])  # a report with only folded members is a leaf
+        self.assertIn("region", element(graph, "c1")["classes"])
         brakes = element(graph, "c1")
         self.assertEqual(brakes["data"]["label"], "Brakes")  # title from the index
         self.assertEqual(brakes["data"]["stage"], "起手")
@@ -279,6 +291,13 @@ class PageTests(unittest.TestCase):
         scripts = re.findall(r'<script src="([^"]+)"', page)
         self.assertEqual(len(scripts), len(query_graph.SCRIPT_FILES))
         self.assertFalse(any("svg" in src for src in scripts))
+
+    def test_page_has_focus_filter_fullscreen_and_evidence_jump(self) -> None:
+        graph = build_query_graph("", {"entities": [{"id": "1", "entity": "PAD"}]}, "local", {}, [])
+        page = render_query_graph_page(graph)
+        for marker in ('id="depth"', 'id="unfocus"', 'id="fullscreen"', 'id="hint"', "graph-evidence", "ResizeObserver"):
+            self.assertIn(marker, page)
+        self.assertIn("allowfullscreen", query_graph_iframe(graph))
 
     def test_static_scripts_are_present(self) -> None:
         for name in query_graph.SCRIPT_FILES:
