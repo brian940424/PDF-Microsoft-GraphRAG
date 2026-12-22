@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,6 +245,37 @@ def streaming_answer_text(partial: str) -> str:
     if opening > partial.rfind("]"):
         partial = partial[:opening]
     return strip_citations(partial)
+
+
+# Code blocks and code spans are matched first so that their asterisks are left alone.
+CODE_OR_BOLD = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)|\*\*(?=[^\s*])([^\n]+?)(?<=[^\s*])\*\*", re.DOTALL)
+
+
+def _is_punctuation(char: str) -> bool:
+    return unicodedata.category(char)[0] in "PS"
+
+
+def _is_letter(char: str) -> bool:
+    return bool(char) and not char.isspace() and not _is_punctuation(char)
+
+
+def renderable_bold(text: str) -> str:
+    """Make ``**bold**`` next to CJK text render.
+
+    CommonMark does not close "**扭力：**上" (punctuation inside, a letter outside), nor open the
+    mirrored case, so the asterisks show on the page. A space outside the delimiter fixes both.
+    """
+    def spaced(match: re.Match[str]) -> str:
+        inner = match.group(2)
+        if inner is None or "\n" in inner:
+            return match.group(0)
+        before = text[match.start() - 1] if match.start() else ""
+        after = text[match.end():match.end() + 1]
+        lead = " " if _is_punctuation(inner[0]) and _is_letter(before) else ""
+        trail = " " if _is_punctuation(inner[-1]) and _is_letter(after) else ""
+        return f"{lead}{match.group(0)}{trail}"
+
+    return CODE_OR_BOLD.sub(spaced, text)
 
 
 def answer_for_grading(shown: str, original: str | None) -> str:

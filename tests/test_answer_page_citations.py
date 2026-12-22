@@ -1,7 +1,7 @@
 import unittest
 
 from automotive_graphrag.evidence import (
-    Evidence, answer_for_grading, answer_with_page_citations, page_citation_label,
+    Evidence, answer_for_grading, answer_with_page_citations, page_citation_label, renderable_bold,
 )
 
 
@@ -20,6 +20,22 @@ ITEMS = [
     evidence(3, "CO.pdf", 11, "1187", pages=(11, 12)),
     evidence(4, "DAS.pdf", 8, "1300", added_by="duplicate_passage"),
 ]
+
+
+class RenderableBoldTests(unittest.TestCase):
+    def test_bold_ending_in_punctuation_gets_a_space(self) -> None:
+        self.assertEqual(renderable_bold("**螺栓扭力：**上、下滑銷"), "**螺栓扭力：** 上、下滑銷")
+
+    def test_bold_starting_with_punctuation_gets_a_space(self) -> None:
+        self.assertEqual(renderable_bold("注意**（重要）**事項"), "注意 **（重要）** 事項")
+
+    def test_bold_that_already_renders_is_unchanged(self) -> None:
+        for text in ("**扭力**為 26.5 N·m", "**扭力：** 26.5", "1. **扭力：**\n2. 下一步", "。**注意：**。"):
+            self.assertEqual(renderable_bold(text), text)
+
+    def test_code_is_left_alone(self) -> None:
+        for text in ("`**a：**b`", "```\n**a：**b\n```"):
+            self.assertEqual(renderable_bold(text), text)
 
 
 class PageCitationDisplayTests(unittest.TestCase):
