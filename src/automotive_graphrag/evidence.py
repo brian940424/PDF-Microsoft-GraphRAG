@@ -125,7 +125,7 @@ def readable_evidence_body(body: str) -> str:
     """
     lines = body.splitlines()
     if sum(1 for line in lines if _TOC_ENTRY.match(line.strip())) >= 3:
-        return _table_of_contents(lines)
+        return literal_symbols(_table_of_contents(lines))
     blocks: list[str] = []
     table: list[str] = []
     for line in lines:
@@ -140,7 +140,7 @@ def readable_evidence_body(body: str) -> str:
             blocks.append(_literal_line(stripped))
     if table:
         blocks.append("\n".join(table))
-    return "\n\n".join(blocks)
+    return literal_symbols("\n\n".join(blocks))
 
 
 def _literal_line(line: str) -> str:
@@ -257,6 +257,31 @@ def _is_punctuation(char: str) -> bool:
 
 def _is_letter(char: str) -> bool:
     return bool(char) and not char.isspace() and not _is_punctuation(char)
+
+
+CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)
+# "<START>" would be taken for an HTML tag and dropped; <br>, <sub> and <sup> stay as markup.
+TAG_LIKE = re.compile(r"<(?!(?:br|sub|sup)\s*/?>|/(?:sub|sup)>)(?=[A-Za-z/!?])", re.IGNORECASE)
+COMPARISON_LINE = re.compile(r"(?m)^([ \t]*)>(?=[ \t]*[\d=])")
+
+
+def literal_symbols(text: str) -> str:
+    """Keep manual notation from being read as Markdown or HTML, outside code.
+
+    Two "~" in a paragraph strike through what is between them ("20~25 ... 0.1~0.3"), a tag-like
+    "<START>" disappears, and a line starting "> 5 V" turns into a quote without its ">".
+    """
+    parts = CODE.split(text)
+    for index in range(0, len(parts), 2):
+        part = parts[index].replace("~", "～")
+        part = TAG_LIKE.sub("&lt;", part)
+        parts[index] = COMPARISON_LINE.sub(r"\1\\>", part)
+    return "".join(parts)
+
+
+def renderable_markdown(text: str) -> str:
+    """An answer as the Markdown component should receive it."""
+    return renderable_bold(literal_symbols(text))
 
 
 def renderable_bold(text: str) -> str:

@@ -19,7 +19,7 @@ from .documents import DocumentService
 from .downloads import stage_downloads
 from .evidence import (
     EVIDENCE_COLUMNS, answer_with_page_citations, citation_summary, evidence_detail_markdown, evidence_id_from_row,
-    evidence_table_rows, renderable_bold, streaming_answer_text,
+    evidence_table_rows, renderable_markdown, streaming_answer_text,
 )
 from .evidence_pages import evidence_page_view as shared_evidence_page_view
 from .evidence_pages import no_evidence_page as shared_no_evidence_page
@@ -223,7 +223,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
                 shown = len(chunks)
                 yield (
                     f"⏳ 生成回答中…已經過 {elapsed:.0f} 秒，完成後將顯示來源與 Evidence",
-                    renderable_bold(streaming_answer_text("".join(chunks[:shown]))),
+                    renderable_markdown(streaming_answer_text("".join(chunks[:shown]))),
                     *empty[1:],
                 )
             elif not shown:
@@ -262,7 +262,7 @@ def create_portal_app(project_root: str | Path | None = None) -> gr.Blocks:
             citations = citation_summary(result.answer, result.evidence)
         yield (
             f"{summary}\n\n{citations}" if citations else summary,
-            f"{renderable_bold(answer_with_page_citations(result.answer, result.evidence))}{warning}",
+            f"{renderable_markdown(answer_with_page_citations(result.answer, result.evidence))}{warning}",
             rows,
             selected,
             detail,

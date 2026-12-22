@@ -1,7 +1,8 @@
 import unittest
 
 from automotive_graphrag.evidence import (
-    Evidence, answer_for_grading, answer_with_page_citations, page_citation_label, renderable_bold,
+    Evidence, answer_for_grading, answer_with_page_citations, page_citation_label, readable_evidence_body, renderable_bold,
+    renderable_markdown,
 )
 
 
@@ -36,6 +37,25 @@ class RenderableBoldTests(unittest.TestCase):
     def test_code_is_left_alone(self) -> None:
         for text in ("`**a：**b`", "```\n**a：**b\n```"):
             self.assertEqual(renderable_bold(text), text)
+
+
+class LiteralSymbolTests(unittest.TestCase):
+    def test_ranges_are_not_struck_through(self) -> None:
+        self.assertEqual(renderable_markdown("扭力 20~25，間隙 0.1~0.3"), "扭力 20～25，間隙 0.1～0.3")
+
+    def test_tag_like_text_is_kept(self) -> None:
+        self.assertEqual(renderable_markdown("按下<START>開關"), "按下&lt;START>開關")
+        self.assertEqual(renderable_markdown("A<br>B <5 V"), "A<br>B <5 V")
+
+    def test_leading_comparison_is_not_a_quote(self) -> None:
+        self.assertEqual(renderable_markdown("> 5 V 表示正常"), "\\> 5 V 表示正常")
+        self.assertEqual(renderable_markdown("> ⚠️ 注意"), "> ⚠️ 注意")
+
+    def test_code_keeps_its_symbols(self) -> None:
+        self.assertEqual(renderable_markdown("`a~b<c>`"), "`a~b<c>`")
+
+    def test_evidence_text_gets_the_same_treatment(self) -> None:
+        self.assertEqual(readable_evidence_body("按<OFF>鍵\n範圍 1~2 與 3~4"), "按&lt;OFF>鍵\n\n範圍 1～2 與 3～4")
 
 
 class PageCitationDisplayTests(unittest.TestCase):
