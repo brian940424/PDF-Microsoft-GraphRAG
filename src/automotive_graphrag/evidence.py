@@ -248,7 +248,12 @@ def streaming_answer_text(partial: str) -> str:
 
 
 # Code blocks and code spans are matched first so that their asterisks are left alone.
-CODE_OR_BOLD = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)|\*\*(?=[^\s*])([^\n]+?)(?<=[^\s*])\*\*", re.DOTALL)
+CODE_OR_BOLD = re.compile(
+    r"(```.*?(?:```|\Z)|`[^`\n]*`)"
+    r"|\*\*(?=[^\s*])([^\n]+?)(?<=[^\s*])\*\*"
+    r"|(?<![\\*])\*(?!\*)(?=[^\s*])([^\n*]+?)(?<=[^\s*])\*(?!\*)",
+    re.DOTALL,
+)
 
 
 def _is_punctuation(char: str) -> bool:
@@ -263,6 +268,18 @@ CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)
 # "<START>" would be taken for an HTML tag and dropped; <br>, <sub> and <sup> stay as markup.
 TAG_LIKE = re.compile(r"<(?!(?:br|sub|sup)\s*/?>|/(?:sub|sup)>)(?=[A-Za-z/!?])", re.IGNORECASE)
 COMPARISON_LINE = re.compile(r"(?m)^([ \t]*)>(?=[ \t]*[\d=])")
+INTRAWORD_STAR = re.compile(r"(?<=[0-9A-Za-z])(?<!\*)\*(?!\*)(?=[0-9A-Za-z])")
+UNDERSCORE_BOLD = re.compile(r"(?<![A-Za-z0-9_\\])__(?=[^\s_])([^\n]*?[^\s_])__(?![A-Za-z0-9_])")
+CITATION_LIKE_LINK = re.compile(r"\](?=\((?!https?://|mailto:|[/#]))")
+NEGATIVE_TEMPERATURE = re.compile(r"(?m)^([ \t]*)-(?=[ \t]+\d[\d.]*[ \t]*[°℃])")
+YEAR_LINE = re.compile(r"(?m)^([ \t]*\d{4,})\.(?=[ \t])")
+
+
+def _underscore_bold(match: re.Match[str]) -> str:
+    inner = match.group(1)
+    if re.fullmatch(r"\w+", inner, re.ASCII):  # __init__: an identifier, keep it as written
+        return f"\\_\\_{inner}\\_\\_"
+    return f"**{inner}**"
 
 
 def literal_symbols(text: str) -> str:
@@ -275,7 +292,13 @@ def literal_symbols(text: str) -> str:
     for index in range(0, len(parts), 2):
         part = parts[index].replace("~", "～")
         part = TAG_LIKE.sub("&lt;", part)
-        parts[index] = COMPARISON_LINE.sub(r"\1\\>", part)
+        part = COMPARISON_LINE.sub(r"\1\\>", part)
+        part = part.replace("$$", "\\$\\$")  # would open a formula
+        part = INTRAWORD_STAR.sub(r"\\*", part)  # 2*3*4
+        part = UNDERSCORE_BOLD.sub(_underscore_bold, part)
+        part = CITATION_LIKE_LINK.sub(r"\\]", part)  # [BR P.34](前輪) is not a link
+        part = NEGATIVE_TEMPERATURE.sub(r"\1\\-", part)  # "- 40°C" is not a list item
+        parts[index] = YEAR_LINE.sub(r"\1\\.", part)
     return "".join(parts)
 
 
@@ -291,7 +314,7 @@ def renderable_bold(text: str) -> str:
     mirrored case, so the asterisks show on the page. A space outside the delimiter fixes both.
     """
     def spaced(match: re.Match[str]) -> str:
-        inner = match.group(2)
+        inner = match.group(2) or match.group(3)
         if inner is None or "\n" in inner:
             return match.group(0)
         before = text[match.start() - 1] if match.start() else ""

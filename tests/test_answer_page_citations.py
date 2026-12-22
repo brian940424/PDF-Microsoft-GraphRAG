@@ -54,6 +54,33 @@ class LiteralSymbolTests(unittest.TestCase):
     def test_code_keeps_its_symbols(self) -> None:
         self.assertEqual(renderable_markdown("`a~b<c>`"), "`a~b<c>`")
 
+    def test_asterisk_italic_with_cjk_punctuation_renders(self) -> None:
+        self.assertEqual(renderable_markdown("*注意：*請勿扭轉"), " *注意：* 請勿扭轉".lstrip() if False else "*注意：* 請勿扭轉")
+        self.assertEqual(renderable_markdown("品質 5* 級與 *號"), "品質 5* 級與 *號")
+
+    def test_multiplication_keeps_its_asterisks(self) -> None:
+        self.assertEqual(renderable_markdown("面積 = 2*3*4"), "面積 = 2\\*3\\*4")
+        self.assertEqual(renderable_markdown("5 * 6 = 30"), "5 * 6 = 30")
+
+    def test_underscores(self) -> None:
+        self.assertEqual(renderable_markdown("呼叫 __init__"), "呼叫 \\_\\_init\\_\\_")
+        self.assertEqual(renderable_markdown("__注意：__請"), "**注意：** 請")
+        self.assertEqual(renderable_markdown("CAN_H 與 ABS_ECU_1"), "CAN_H 與 ABS_ECU_1")
+
+    def test_double_dollar_does_not_open_a_formula(self) -> None:
+        self.assertEqual(renderable_markdown("符號 $$ 與 $$"), "符號 \\$\\$ 與 \\$\\$")
+        self.assertEqual(renderable_markdown("費用 $5 到 $10"), "費用 $5 到 $10")
+
+    def test_citation_like_brackets_are_not_links(self) -> None:
+        self.assertEqual(renderable_markdown("卡鉗 [BR P.34](前輪)"), "卡鉗 [BR P.34\\](前輪)")
+        self.assertEqual(renderable_markdown("[手冊](https://x.y)"), "[手冊](https://x.y)")
+
+    def test_negative_temperature_and_year_are_not_lists(self) -> None:
+        self.assertEqual(renderable_markdown("- 40°C 至 120°C"), "\\- 40°C 至 120°C")
+        self.assertEqual(renderable_markdown("- 40 個螺栓"), "- 40 個螺栓")
+        self.assertEqual(renderable_markdown("2015. 年式以後"), "2015\\. 年式以後")
+        self.assertEqual(renderable_markdown("1. 拆卸"), "1. 拆卸")
+
     def test_evidence_text_gets_the_same_treatment(self) -> None:
         self.assertEqual(readable_evidence_body("按<OFF>鍵\n範圍 1~2 與 3~4"), "按&lt;OFF>鍵\n\n範圍 1～2 與 3～4")
 
