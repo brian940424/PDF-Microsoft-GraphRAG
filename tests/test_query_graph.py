@@ -199,6 +199,10 @@ class CommunityGraphTests(unittest.TestCase):
         self.assertIn("indirect", pad["classes"])
         self.assertEqual(element(graph, "e4")["data"]["parent"], "c2")
         self.assertFalse(element(graph, "e4")["data"]["related"])
+        # The page can offer "view source" only if member entities name the evidence rows they come from.
+        self.assertEqual(pad["data"]["page_count"], 1)
+        self.assertTrue(pad["data"]["pages"][0].startswith("E1 "))
+        self.assertEqual(element(graph, "e4")["data"]["pages"], [])  # its passage is not in this answer's evidence
         self.assertEqual({item["data"]["id"] for item in graph["elements"] if item["data"]["kind"] == "relationship"},
                          {"r10", "r11", "r12"})
         self.assertEqual(graph["stats"]["entities"], 4)

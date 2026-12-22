@@ -57,7 +57,7 @@ METHOD_MESSAGES = {
 
 # Runs in the Gradio page (not in the graph iframe): the graph's "查看原文" buttons post
 # {type: "graph-evidence", evidenceId: "E7"}; this finds that row in the evidence table, clicks it
-# (which fires the table's own select handler) and scrolls the passage and page preview into view.
+# (the full pointer sequence, which fires the table's own select handler) and scrolls the passage and page preview into view.
 GRAPH_EVIDENCE_JUMP_JS = r"""() => {
   if (window.__graphEvidenceJump) return;
   window.__graphEvidenceJump = true;
@@ -70,10 +70,17 @@ GRAPH_EVIDENCE_JUMP_JS = r"""() => {
     if (document.fullscreenElement) document.exitFullscreen();
     const root = frame.closest(".gradio-container") || document;
     const wanted = new RegExp("^" + data.evidenceId + "(?!\\d)");
-    const cell = [...root.querySelectorAll("table td, [role=gridcell]")]
-      .find((item) => wanted.test((item.textContent || "").trim()));
+    // Gradio keeps a hidden <td> copy of the table for measuring; only the role=gridcell cells react to clicks.
+    const matches = (item) => wanted.test((item.textContent || "").trim());
+    const cell = [...root.querySelectorAll("[role=gridcell]")].find(matches)
+      || [...root.querySelectorAll("table td")].find(matches);
     if (!cell) return;
-    cell.click();
+    // A bare click() is ignored by the table; it reacts to the whole pointer sequence a mouse produces.
+    for (const [type, Ctor] of [["pointerdown", PointerEvent], ["mousedown", MouseEvent], ["pointerup", PointerEvent],
+                                ["mouseup", MouseEvent], ["click", MouseEvent]]) {
+      cell.dispatchEvent(new Ctor(type, {bubbles: true, cancelable: true, view: window, button: 0,
+                                         buttons: type.endsWith("down") ? 1 : 0}));
+    }
     setTimeout(() => {
       const target = document.getElementById("portal-evidence-text") || document.getElementById("admin-evidence-text") || cell;
       target.scrollIntoView({behavior: "smooth", block: "start"});
@@ -215,12 +222,14 @@ def build_query_graph(
         reports += [item for item in context_records(context, "report_index") if str(item["id"]) not in known]
         if not reports:
             return _empty(method, "這筆 Global 紀錄沒有保存讀過的社群報告清單（較早的紀錄只保存回答引用的報告）。重新提問即可畫出圖譜。")
-        return _community_graph(method, reports, cited, cited_units, dataframes, with_members=True)
+        return _community_graph(method, reports, cited, cited_units, dataframes, with_members=True, unit_labels=unit_labels)
     if method == "drift":
         records = _drift_report_records(context, reports)
         if not records:
             return _empty(method, "這筆 DRIFT 紀錄沒有保存起手階段用到的社群報告，子查詢也沒有放入報告。重新提問即可畫出圖譜。")
-        return _community_graph(method, records, cited, cited_units, dataframes, with_members=True, expand_rest=True)
+        return _community_graph(
+            method, records, cited, cited_units, dataframes, with_members=True, expand_rest=True, unit_labels=unit_labels,
+        )
     entities = context_records(context, "entities")
     relationships = context_records(context, "relationships")
     if entities or relationships:
@@ -510,6 +519,7 @@ def _community_graph(
     dataframes: Mapping[str, Any],
     with_members: bool,
     expand_rest: bool = False,
+    unit_labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Reports as regions nested by the community hierarchy (Global, DRIFT).
 
@@ -573,7 +583,7 @@ def _community_graph(
         elements.append({"data": data, "classes": " ".join(classes)})
 
     member_elements, legend = (
-        _report_members(elements, rows, passage_uuids, dataframes, expand_rest) if with_members else ([], [])
+        _report_members(elements, rows, passage_uuids, dataframes, expand_rest, unit_labels or {}) if with_members else ([], [])
     )
     elements += member_elements
     folded = {element["data"]["id"] for element in elements if element["data"].get("collapsed")}
@@ -603,6 +613,7 @@ def _report_members(
     passage_uuids: set[str],
     dataframes: Mapping[str, Any],
     expand_rest: bool = False,
+    unit_labels: Mapping[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Main members of each related report, each entity placed once in the deepest such report.
 
@@ -651,6 +662,7 @@ def _report_members(
         related = uuid in passage_uuids
         kind_type = str(row.get("type") or "未知類型")
         folded = region not in related_regions
+        pages = [(unit_labels or {})[unit] for unit in _id_list(row.get("text_unit_ids")) if unit in (unit_labels or {})]
         elements.append({
             "data": {
                 "id": node_id, "kind": "entity", "label": str(row.get("title") or ""), "type": kind_type,
@@ -659,7 +671,7 @@ def _report_members(
                 "size": round(16 + 34 * (_number(row.get("degree"), 0) / max_degree) ** 0.5, 1),
                 "color": type_colors.get(kind_type, OTHER_TYPE_COLOR),
                 "related": related, "cited": False, "in_context": False, "indirect": True,
-                "hrid": str(row.get("human_readable_id")), "pages": [], "page_count": 0, "parent": region,
+                "hrid": str(row.get("human_readable_id")), "pages": pages[:12], "page_count": len(pages), "parent": region,
                 **({"collapsed": True} if folded else {}),
             },
             "classes": "entity indirect " + ("related" if related else "unrelated"),
@@ -819,7 +831,7 @@ __SCRIPTS__
     {selector: "node", style: {"label": function (n) {
         var c = n.data("foldedCount");
         return n.data("label") + (c ? "\n＋" + c + " 個成員" : "");
-      }, "font-size": 11, "min-zoomed-font-size": 6,
+      }, "font-size": function (n) { return entityFont(); }, "min-zoomed-font-size": 6,
       "color": "#1f2937", "text-outline-color": "#fff", "text-outline-width": 2, "text-wrap": "ellipsis", "text-max-width": 140}},
     {selector: "node.entity", style: {"width": "data(size)", "height": "data(size)", "background-color": "data(color)",
       "text-valign": "bottom", "text-margin-y": 3, "border-width": 0, "text-max-width": 150}},
@@ -871,6 +883,7 @@ __SCRIPTS__
 
   // Label sizes follow the zoom so names stay readable when the whole map is in view.
   var zoomNow = 1;
+  function entityFont() { return Math.min(16, Math.max(11, 8 / zoomNow)); }
   function reportFont() { return Math.min(16, Math.max(11, 6.5 / zoomNow)); }
   function regionFont() { return Math.min(44, Math.max(16, 11 / zoomNow)); }
   var cy = cytoscape({container: document.getElementById("cy"), elements: initial, style: style,
