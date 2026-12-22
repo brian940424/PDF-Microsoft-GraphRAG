@@ -226,6 +226,21 @@ class DriftCompatibilityTests(unittest.TestCase):
             {"id": 1, "parent_ids": [0], "query": "follow-up", "answer": "data does not specify X", "score": 0.5},
             {"id": 2, "parent_ids": [0], "query": "unanswered", "answer": None, "score": None},
         ])
+        # The record keeps the answers as generated; the reduce step gets them cleaned.
+        self.assertEqual([node["answer"] for node in response_state["nodes"]], ["primer", None, None])
+        self.assertEqual(context["drift_reduce_filter"]["dropped_ids"], [1])
+
+    def test_reduce_filter_can_be_turned_off(self):
+        from automotive_graphrag.drift_compat import LocalContextCollector
+
+        state = {"nodes": [{"id": 0, "answer": "應檢查間歇性故障並參照 GI-47。"},
+                           {"id": 1, "answer": "提供的資料未說明 P2814 的下一步。"}], "edges": []}
+        collector = LocalContextCollector()
+        with patch.dict(os.environ, {"DRIFT_REDUCE_FILTER": "0"}):
+            collector.on_reduce_response_start(state)
+        self.assertEqual(state["nodes"][1]["answer"], "提供的資料未說明 P2814 的下一步。")
+        self.assertEqual(collector.reduce_filter, {})
+        self.assertEqual(len(collector.intermediate_answers), 2)
 
     def test_intermediate_answers_ignore_malformed_state(self):
         self.assertEqual(intermediate_answers("text"), [])

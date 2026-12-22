@@ -42,6 +42,7 @@ class LocalContextCollector:
     def __init__(self) -> None:
         self.contexts: list[dict[str, Any]] = []
         self.intermediate_answers: list[dict[str, Any]] = []
+        self.reduce_filter: dict[str, Any] = {}
 
     def __getattr__(self, name: str) -> Any:
         # Other query callbacks (map/reduce/token events) are irrelevant here.
@@ -60,6 +61,15 @@ class LocalContextCollector:
             self.intermediate_answers = intermediate_answers(response_state)
         except Exception:  # recording must never break the search
             self.intermediate_answers = []
+        if os.environ.get("DRIFT_REDUCE_FILTER", "1").strip() == "0":
+            return
+        # Recorded above as generated; cleaned here so the reduce step gets the cleaned answers.
+        from .drift_reduce_filter import clean_response_state
+
+        try:
+            self.reduce_filter = clean_response_state(response_state)
+        except Exception as exc:  # cleaning must never break the search
+            self.reduce_filter = {"error": str(exc)}
 
     def merged(self) -> dict[str, Any]:
         return merge_local_contexts(self.contexts)
@@ -201,6 +211,8 @@ def run_drift_search(
                 merged = {**merged, "drift_primer_reports": primer_reports}
             if collector.intermediate_answers:
                 merged = {**merged, "drift_intermediate_answers": collector.intermediate_answers}
+            if collector.reduce_filter:
+                merged = {**merged, "drift_reduce_filter": collector.reduce_filter}
             return str(answer), merged
         finally:
             query_api.get_drift_search_engine = original_factory
