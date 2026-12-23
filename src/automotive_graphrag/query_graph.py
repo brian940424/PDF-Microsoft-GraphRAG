@@ -36,11 +36,11 @@ SUMMARY_LIMIT = 800
 EDGE_LABEL_LIMIT = 40
 GRAPH_HEIGHT_PX = 680
 
-TYPE_COLORS = (  # neon tones: the page is dark
-    "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#f472b6",
-    "#22d3ee", "#a3e635", "#fb7185", "#818cf8", "#2dd4bf",
+TYPE_COLORS = (  # calm, distinguishable on dark; gold and coral are kept for "related" / "cited"
+    "#6cb2f0", "#4fd1b5", "#a395f2", "#ee8fbd", "#7fd8ee",
+    "#b0d96a", "#8393f7", "#9cc5b5", "#cfb4f3", "#8fb0d0",
 )
-OTHER_TYPE_COLOR = "#64748b"
+OTHER_TYPE_COLOR = "#8a97ab"
 REGION_COLORS = (
     "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899",
     "#06b6d4", "#84cc16", "#f97316", "#6366f1", "#14b8a6",
@@ -733,7 +733,7 @@ def query_graph_iframe(graph: Mapping[str, Any] | None) -> str:
     page = html.escape(render_query_graph_page(graph), quote=True)
     return (
         f'<iframe title="知識圖譜脈絡" srcdoc="{page}" allowfullscreen '
-        f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #1e293b;border-radius:12px;background:#0d1224">'
+        f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #1c2740;border-radius:12px;background:#0f1623">'
         "</iframe>"
     )
 
@@ -748,73 +748,122 @@ def _placeholder(message: str) -> str:
 PAGE_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <style>
+:root{--bg:#0f1623;--panel:#121a29;--line:rgba(255,255,255,.09);--text:#e6ebf5;--muted:#9aa7bd;--accent:#4c8dff;--gold:#f5c451;--coral:#ff6b6b}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;color:#cbd5e1;background:#05060f}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;color:var(--text);background:var(--bg)}
 body{display:flex;flex-direction:column}
-#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.2);background:rgba(8,10,30,.96);font-size:13px}
-#bar input[type=search]{width:220px;padding:4px 8px;border:1px solid rgba(148,163,184,.35);border-radius:6px;background:rgba(15,23,60,.7);color:#e2e8f0;font-size:13px}
-#bar input[type=search]::placeholder{color:#64748b}
-#bar button,#bar select{padding:4px 10px;border:1px solid rgba(148,163,184,.35);border-radius:6px;background:rgba(15,23,60,.7);color:#e2e8f0;cursor:pointer;font-size:13px}
-#bar button:hover{background:rgba(56,189,248,.18);border-color:#38bdf8}
-#bar button.on{background:rgba(56,189,248,.28);border-color:#38bdf8;color:#fff;box-shadow:0 0 10px rgba(56,189,248,.5)}
-#bar button:disabled,#bar select:disabled{opacity:.4;cursor:default}
-#bar .sep{width:1px;height:20px;background:rgba(148,163,184,.25)}
-#stats{color:#94a3b8;margin-left:auto}
-#hint{padding:5px 12px;border-bottom:1px solid rgba(148,163,184,.15);background:rgba(15,23,60,.75);color:#94a3b8;font-size:12px}
-#wrap{position:relative;flex:1 1 auto;min-height:0;background:#0d1224}
-#cy{position:absolute;inset:0 300px 0 0;z-index:1}
-#panel{z-index:5;position:absolute;top:0;right:0;bottom:0;width:300px;overflow:auto;padding:12px 14px;border-left:1px solid rgba(148,163,184,.22);background:rgba(10,14,40,.9);color:#cbd5e1;font-size:13px;line-height:1.55;backdrop-filter:blur(6px)}
-#panel h3{margin:0 0 4px;font-size:15px;color:#f1f5f9}
-#panel .tag{display:inline-block;margin:2px 4px 2px 0;padding:1px 7px;border-radius:999px;background:rgba(148,163,184,.16);color:#cbd5e1;font-size:12px}
-#panel .tag.hot{background:rgba(251,113,133,.2);color:#fda4af}
-#panel .tag.warm{background:rgba(251,191,36,.18);color:#fcd34d}
-#panel .muted{color:#94a3b8}
-#panel ul{margin:4px 0;padding-left:18px}
-#panel .desc{white-space:pre-wrap}
-#panel .note{margin:0 0 10px;padding:6px 10px;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.4);border-radius:8px;color:#fcd34d}
-#panel button.act{display:block;margin:8px 0;padding:4px 10px;border:1px solid rgba(148,163,184,.4);border-radius:6px;background:rgba(15,23,60,.8);color:#e2e8f0;cursor:pointer;font-size:12px}
-#panel button.act:hover{background:rgba(56,189,248,.2);border-color:#38bdf8}
-#panel button.act.primary{background:linear-gradient(135deg,#0ea5e9,#6366f1);border-color:#38bdf8;color:#fff;box-shadow:0 0 12px rgba(56,189,248,.4)}
-#minimap{z-index:10;position:absolute;left:12px;top:12px;width:180px;height:120px;background:rgba(8,10,30,.8);border:1px solid rgba(148,163,184,.3);border-radius:8px;cursor:crosshair}
-#legend{z-index:10;position:absolute;left:12px;bottom:12px;max-width:50%;display:flex;flex-wrap:wrap;gap:4px 10px;padding:6px 10px;background:rgba(8,10,30,.78);border:1px solid rgba(148,163,184,.25);border-radius:8px;font-size:12px;color:#cbd5e1}
-#legend span{display:inline-flex;align-items:center;gap:4px}
-#legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
-#legend i.sq{border-radius:2px}
-#legend span.filter{cursor:pointer;user-select:none}
-#legend span.off{opacity:.35;text-decoration:line-through}
-#tip{position:absolute;z-index:20;display:none;max-width:320px;padding:4px 8px;border-radius:6px;background:rgba(15,23,42,.95);border:1px solid rgba(56,189,248,.5);color:#fff;font-size:12px;line-height:1.4;pointer-events:none}
+button{font-family:inherit}
+#bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:#0b111b;font-size:13px}
+#bar input[type=search]{width:230px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#151f31;color:var(--text);font-size:13px}
+#bar input[type=search]::placeholder{color:#6b7a93}
+#bar input[type=search]:focus{outline:none;border-color:var(--accent)}
+#bar button,#bar select{padding:5px 11px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--text);cursor:pointer;font-size:13px}
+#bar select{background:#151f31}
+#bar button:hover{background:rgba(255,255,255,.07)}
+#bar button:disabled{opacity:.4;cursor:default}
+#bar .spacer{flex:1}
+#bar label.sw{display:inline-flex;align-items:center;gap:7px;color:#c7d1e3;cursor:pointer;user-select:none}
+#bar label.sw input{appearance:none;width:30px;height:17px;border-radius:999px;background:#2a3650;position:relative;cursor:pointer;transition:background .2s;margin:0}
+#bar label.sw input::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#cbd5e6;transition:transform .2s}
+#bar label.sw input:checked{background:var(--accent)}
+#bar label.sw input:checked::after{transform:translateX(13px);background:#fff}
+#bar label.sw input:disabled{opacity:.4;cursor:default}
+#unfocus{border-color:rgba(76,141,255,.6)!important;color:#bcd3ff!important}
+#stats{color:var(--muted);font-size:12px}
+#hint{display:flex;flex-wrap:wrap;gap:4px 16px;padding:6px 14px;border-bottom:1px solid var(--line);background:#0d1421;color:var(--muted);font-size:12px}
+#hint b{color:#c7d1e3;font-weight:600}
+#wrap{position:relative;flex:1 1 auto;min-height:0;background:radial-gradient(ellipse at 50% 42%,#172238 0%,#0f1623 62%,#0b111b 100%)}
+#cy{position:absolute;inset:0 320px 0 0;z-index:1}
+#panel{z-index:5;position:absolute;top:0;right:0;bottom:0;width:320px;overflow:auto;padding:16px 18px 24px;border-left:1px solid var(--line);background:var(--panel);color:#c7d1e3;font-size:13px;line-height:1.65}
+#panel h3{margin:2px 0 8px;font-size:17px;line-height:1.35;font-weight:600;color:#fff;word-break:break-word}
+#panel .eyebrow{font-size:11px;letter-spacing:.08em;color:var(--muted);font-weight:600}
+#panel .sect{margin:18px 0 6px;font-size:11px;letter-spacing:.08em;font-weight:600;color:var(--muted);text-transform:uppercase}
+#panel .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+#panel .tag{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:#c7d1e3;font-size:12px}
+#panel .tag.hot{border-color:rgba(255,107,107,.55);color:#ffb4b4}
+#panel .tag.warm{border-color:rgba(245,196,81,.55);color:#f8dc8e}
+#panel .tag i{width:8px;height:8px;border-radius:50%;display:inline-block}
+#panel .muted{color:var(--muted)}
+#panel p{margin:6px 0}
+#panel ul{margin:4px 0;padding-left:0;list-style:none}
+#panel .desc{white-space:pre-wrap;color:#d6deec}
+#panel .note{margin:0 0 12px;padding:8px 10px;background:rgba(245,196,81,.08);border:1px solid rgba(245,196,81,.35);border-radius:8px;color:#f8dc8e}
+#panel .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 4px}
+#panel .tile{padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:#172236}
+#panel .tile b{display:block;font-size:22px;line-height:1.1;font-weight:600;color:#fff}
+#panel .tile span{font-size:11px;color:var(--muted)}
+#panel .howto{margin:6px 0;padding:0}
+#panel .howto li{position:relative;padding:3px 0 3px 16px;color:#c7d1e3}
+#panel .howto li::before{content:"";position:absolute;left:2px;top:.85em;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+#panel .rel{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:100%;margin:0;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:inherit;text-align:left;cursor:pointer;font-size:13px}
+#panel .rel:hover{background:rgba(255,255,255,.06)}
+#panel .rel small{color:var(--muted);font-size:12px}
+#panel .src{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+#panel button.act{display:inline-block;margin:6px 8px 6px 0;padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--text);cursor:pointer;font-size:12.5px}
+#panel button.act:hover{background:rgba(255,255,255,.07)}
+#panel button.act.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+#panel button.act.primary:hover{background:#6aa0ff}
+#panel button.act.small{margin:0;padding:2px 9px;font-size:12px;white-space:nowrap}
+#minimap{z-index:10;position:absolute;left:14px;top:14px;width:168px;height:112px;background:rgba(11,17,27,.82);border:1px solid var(--line);border-radius:10px;cursor:crosshair;opacity:0;pointer-events:none;transition:opacity .25s}
+#minimap.show{opacity:1;pointer-events:auto}
+#legend{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center;padding:8px 14px;border-top:1px solid var(--line);background:#0b111b;font-size:12px}
+#legend .grp{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+#legend .ttl{margin:0 6px 0 0;font-size:11px;letter-spacing:.06em;color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:#cbd5e6;font-size:12px;cursor:pointer}
+.chip:hover{background:rgba(255,255,255,.09)}
+.chip.active{border-color:var(--accent);color:#fff}
+.chip.off{opacity:.4;text-decoration:line-through}
+.chip i{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+#zoomhud{z-index:10;position:absolute;right:334px;bottom:14px;display:flex;align-items:center;gap:2px;padding:3px;background:rgba(11,17,27,.88);border:1px solid var(--line);border-radius:12px}
+#zoomhud button{height:30px;min-width:30px;padding:0 9px;border:0;border-radius:9px;background:transparent;color:var(--text);cursor:pointer;font-size:15px}
+#zoomhud button:hover{background:rgba(255,255,255,.09)}
+#zoomhud #fit{font-size:12.5px}
+#zoom-pct{min-width:54px;text-align:center;font-size:12.5px;font-variant-numeric:tabular-nums;color:#c7d1e3}
+@keyframes pulse{0%{transform:scale(1);color:#fff}40%{transform:scale(1.18);color:var(--accent)}100%{transform:scale(1)}}
+#zoom-pct.pulse{animation:pulse .35s ease-out}
+#tip{position:absolute;z-index:20;display:none;max-width:320px;padding:5px 9px;border-radius:8px;background:#05080f;border:1px solid var(--line);color:#fff;font-size:12px;line-height:1.45;pointer-events:none}
 #error{display:none;padding:24px;color:#fda4af}
-@keyframes ripple{from{transform:translate(-50%,-50%) scale(.2);opacity:.7}to{transform:translate(-50%,-50%) scale(1);opacity:0}}
-.ripple{position:absolute;z-index:15;width:90px;height:90px;border-radius:50%;border:2px solid #38bdf8;background:rgba(56,189,248,.15);box-shadow:0 0 18px rgba(56,189,248,.6);pointer-events:none;animation:ripple .6s ease-out forwards}
-.selbox{position:absolute;z-index:16;border:1.5px dashed #38bdf8;background:rgba(56,189,248,.12);pointer-events:none}
+@keyframes ripple{from{transform:translate(-50%,-50%) scale(.2);opacity:.6}to{transform:translate(-50%,-50%) scale(1);opacity:0}}
+.ripple{position:absolute;z-index:15;width:84px;height:84px;border-radius:50%;border:2px solid var(--accent);background:rgba(76,141,255,.12);pointer-events:none;animation:ripple .55s ease-out forwards}
+.selbox{position:absolute;z-index:16;border:1.5px solid var(--accent);background:rgba(76,141,255,.13);border-radius:3px;pointer-events:none}
 </style>
 __SCRIPTS__
 </head><body>
 <div id="bar">
-  <label><input type="checkbox" id="only-related"> 只看與回答相關</label>
-  <input type="search" id="search" list="labels" placeholder="搜尋實體或社群，按 Enter 定位">
+  <input type="search" id="search" list="labels" placeholder="搜尋項目或群組，按 Enter 定位">
   <datalist id="labels"></datalist>
-  <button id="fit" type="button">回到全圖</button>
-  <button id="box-zoom" type="button" title="拖曳拉出一個框，放大那一塊（按住 Shift 再拖曳也可以）">框選放大</button>
-  <span class="sep"></span>
-  <label title="點選項目後，只留下它和附近的項目">聚焦範圍
+  <label class="sw" title="只留下和答案有關的項目"><input type="checkbox" id="only-related"><span>只看答案相關</span></label>
+  <label class="sw" title="關閉後圖不會再輕輕飄動"><input type="checkbox" id="drift-toggle" checked><span>飄動</span></label>
+  <span class="spacer"></span>
+  <span id="stats"></span>
+  <label title="聚焦時，除了選到的項目，還顯示幾層鄰居">聚焦範圍
     <select id="depth"><option value="1">1 層鄰居</option><option value="2">2 層鄰居</option><option value="3">3 層鄰居</option></select>
   </label>
-  <button id="unfocus" type="button" disabled>取消聚焦</button>
-  <span class="sep"></span>
+  <button id="unfocus" type="button" hidden>清除聚焦</button>
   <button id="fullscreen" type="button" title="放大到整個畫面（Esc 離開）">全螢幕</button>
-  <button id="export-svg" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 SVG</button>
-  <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 PNG</button>
-  <span id="stats"></span>
+  <button id="export-svg" type="button" title="匯出目前顯示的圖（受「只看答案相關」影響）">SVG</button>
+  <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看答案相關」影響）">PNG</button>
 </div>
-<div id="hint">怎麼看：大圓點是主題群組（點一下展開成員），小圓點是項目；橘框是答案用到的，紅框是答案直接引用的，暗淡的是查到但沒用到。拖曳框選可放大一塊，滑鼠移過去會亮出相鄰項目。</div>
+<div id="hint">
+  <span><b>拖曳空白處</b> 框選放大</span>
+  <span><b>空白鍵＋拖曳</b> 或 <b>右鍵拖曳</b> 平移</span>
+  <span><b>滾輪</b> 縮放</span>
+  <span><b>點項目</b> 看詳情；聚焦後再點別的項目就會加進來</span>
+  <span><b>Esc</b> 清除聚焦</span>
+</div>
 <div id="wrap">
   <div id="cy"></div>
   <div id="tip"></div>
   <aside id="panel"></aside>
-  <canvas id="minimap" width="360" height="240"></canvas>
-  <div id="legend"></div>
+  <canvas id="minimap" width="336" height="224"></canvas>
+  <div id="zoomhud">
+    <button id="zoom-out" type="button" title="縮小">－</button>
+    <span id="zoom-pct">100%</span>
+    <button id="zoom-in" type="button" title="放大">＋</button>
+    <button id="fit" type="button" title="回到全圖">全圖</button>
+  </div>
 </div>
+<div id="legend"></div>
 <div id="error">無法載入圖譜套件（static/graph）。請確認管理後台已用新程式重新啟動。</div>
 <script type="application/json" id="graph-data">__DATA__</script>
 <script>
@@ -836,47 +885,47 @@ __SCRIPTS__
         var c = n.data("foldedCount");
         return n.data("label") + (c ? "\n＋" + c + " 個成員" : "");
       }, "font-size": function (n) { return entityFont(); }, "min-zoomed-font-size": 6,
-      "color": "#e2e8f0", "text-outline-color": "#0d1224", "text-outline-width": 2.5, "text-wrap": "ellipsis", "text-max-width": 140}},
+      "color": "#dbe4f3", "text-outline-color": "#0f1623", "text-outline-width": 2.5, "text-wrap": "ellipsis", "text-max-width": 140}},
     {selector: "node.entity", style: {"width": "data(size)", "height": "data(size)", "background-color": "data(color)",
       "text-valign": "bottom", "text-margin-y": 4, "border-width": 0, "text-max-width": 150,
-      "underlay-color": "data(color)", "underlay-opacity": 0.38, "underlay-padding": 7, "underlay-shape": "ellipse"}},
-    {selector: "node.entity.unrelated", style: {"opacity": 0.5, "underlay-opacity": 0.14}},
-    {selector: "node.entity.outside", style: {"background-opacity": 0.4, "border-width": 1, "border-style": "dashed", "border-color": "#94a3b8"}},
-    {selector: "node.entity.related", style: {"border-width": 2.5, "border-color": "#fbbf24", "underlay-opacity": 0.5}},
-    {selector: "node.entity.cited", style: {"border-width": 4, "border-color": "#fb7185", "underlay-color": "#fb7185", "underlay-opacity": 0.6, "underlay-padding": 10}},
+      "underlay-color": "data(color)", "underlay-opacity": 0.2, "underlay-padding": 6, "underlay-shape": "ellipse"}},
+    {selector: "node.entity.unrelated", style: {"opacity": 0.55, "underlay-opacity": 0.08}},
+    {selector: "node.entity.outside", style: {"background-opacity": 0.4, "border-width": 1, "border-style": "dashed", "border-color": "#8a97ab"}},
+    {selector: "node.entity.related", style: {"border-width": 2.5, "border-color": "#f5c451", "underlay-opacity": 0.3}},
+    {selector: "node.entity.cited", style: {"border-width": 3.5, "border-color": "#ff6b6b", "underlay-color": "#ff6b6b", "underlay-opacity": 0.4, "underlay-padding": 8}},
     {selector: "node.report", style: {"shape": "ellipse", "width": "data(size)", "height": "data(size)",
-      "background-color": "#1e293b", "background-opacity": 0.92, "text-valign": "center", "text-wrap": "wrap",
+      "background-color": "#18233a", "background-opacity": 0.95, "text-valign": "center", "text-wrap": "wrap",
       "text-max-width": function (n) { return Math.round(n.data("size") * 0.72); }, "font-size": function (n) { return reportFont(); },
-      "color": "#cbd5e1", "min-zoomed-font-size": 5, "border-width": 1.5, "border-color": "#64748b",
-      "underlay-color": "#64748b", "underlay-opacity": 0.18, "underlay-padding": 6, "underlay-shape": "ellipse"}},
-    {selector: "node.report.related", style: {"background-color": "#3b2a08", "border-width": 3, "border-color": "#fbbf24",
-      "underlay-color": "#fbbf24", "underlay-opacity": 0.35}},
-    {selector: "node.report.primer", style: {"border-width": 3, "border-style": "double", "border-color": "#60a5fa"}},
-    {selector: "node.report.cited", style: {"background-color": "#4c0f1f", "border-width": 4, "border-color": "#fb7185",
-      "underlay-color": "#fb7185", "underlay-opacity": 0.45}},
-    {selector: "node.report.expandable", style: {"border-style": "dashed", "border-color": "#38bdf8", "color": "#e0f2fe",
-      "underlay-color": "#38bdf8", "underlay-opacity": 0.3}},
-    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "#38bdf8",
-      "background-opacity": 0.05, "border-width": 1.5, "border-style": "dashed", "border-color": "#38bdf8", "border-opacity": 0.55,
+      "color": "#c7d1e3", "min-zoomed-font-size": 5, "border-width": 1.5, "border-color": "#4a5a78",
+      "underlay-color": "#4a5a78", "underlay-opacity": 0.14, "underlay-padding": 5, "underlay-shape": "ellipse"}},
+    {selector: "node.report.related", style: {"background-color": "#2a2512", "border-width": 3, "border-color": "#f5c451",
+      "underlay-color": "#f5c451", "underlay-opacity": 0.22}},
+    {selector: "node.report.primer", style: {"border-width": 3, "border-style": "double", "border-color": "#8fb0ff"}},
+    {selector: "node.report.cited", style: {"background-color": "#35181c", "border-width": 3.5, "border-color": "#ff6b6b",
+      "underlay-color": "#ff6b6b", "underlay-opacity": 0.3}},
+    {selector: "node.report.expandable", style: {"border-style": "dashed", "border-color": "#6aa0ff", "color": "#e3eeff",
+      "underlay-color": "#4c8dff", "underlay-opacity": 0.22}},
+    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "#ffffff",
+      "background-opacity": 0.035, "border-width": 1, "border-style": "solid", "border-color": "#ffffff", "border-opacity": 0.16,
       "text-valign": "top", "text-halign": "center", "text-wrap": "wrap", "font-size": function (n) { return regionFont(); },
-      "font-weight": 600, "min-zoomed-font-size": 5, "color": "#bae6fd", "padding": 20, "text-max-width": 360,
+      "font-weight": 600, "min-zoomed-font-size": 5, "color": "#aebbd2", "padding": 20, "text-max-width": 360,
       "underlay-opacity": 0}},
-    {selector: "node.region.related", style: {"border-style": "solid", "border-width": 2.5, "border-color": "#fbbf24", "border-opacity": 0.9,
-      "background-color": "#fbbf24", "background-opacity": 0.08, "color": "#fde68a"}},
-    {selector: "node.region.cited", style: {"border-style": "solid", "border-width": 3, "border-color": "#fb7185", "border-opacity": 1,
-      "background-color": "#fb7185", "background-opacity": 0.1, "color": "#fecdd3"}},
+    {selector: "node.region.related", style: {"border-width": 2, "border-color": "#f5c451", "border-opacity": 0.75,
+      "background-color": "#f5c451", "background-opacity": 0.05, "color": "#f3d98c"}},
+    {selector: "node.region.cited", style: {"border-width": 2.5, "border-color": "#ff6b6b", "border-opacity": 0.9,
+      "background-color": "#ff6b6b", "background-opacity": 0.06, "color": "#ffb4b4"}},
     {selector: "node.region.empty", style: {"width": 120, "height": 50, "text-valign": "center", "font-size": 12}},
-    {selector: "edge", style: {"width": "data(width)", "line-color": "#94a3b8", "curve-style": "bezier", "opacity": 0.5,
+    {selector: "edge", style: {"width": "data(width)", "line-color": "#5b6b86", "curve-style": "bezier", "opacity": 0.6,
       "label": "data(label)", "font-size": 6, "min-zoomed-font-size": 8, "text-rotation": "autorotate",
-      "color": "#94a3b8", "text-background-color": "#0d1224", "text-background-opacity": 0.8, "text-background-padding": 1}},
-    {selector: "edge.unrelated", style: {"opacity": 0.3}},
-    {selector: "edge.related", style: {"line-color": "#fbbf24", "opacity": 0.9}},
-    {selector: "edge.cited", style: {"line-color": "#fb7185", "opacity": 1}},
+      "color": "#9aa7bd", "text-background-color": "#0f1623", "text-background-opacity": 0.85, "text-background-padding": 1}},
+    {selector: "edge.unrelated", style: {"opacity": 0.32}},
+    {selector: "edge.related", style: {"line-color": "#f5c451", "opacity": 0.9}},
+    {selector: "edge.cited", style: {"line-color": "#ff6b6b", "opacity": 1}},
     {selector: ".hidden", style: {"display": "none"}},
-    {selector: ".dim", style: {"opacity": 0.06, "events": "no"}},
-    {selector: ".faded", style: {"opacity": 0.12}},
-    {selector: ":selected", style: {"overlay-color": "#38bdf8", "overlay-opacity": 0.22, "overlay-padding": 8}},
-    {selector: ".focus", style: {"overlay-color": "#38bdf8", "overlay-opacity": 0.15, "overlay-padding": 4}}
+    {selector: ".dim", style: {"opacity": 0.16}},
+    {selector: ".faded", style: {"opacity": 0.14}},
+    {selector: ":selected", style: {"overlay-color": "#4c8dff", "overlay-opacity": 0.22, "overlay-padding": 8}},
+    {selector: ".focus", style: {"overlay-color": "#4c8dff", "overlay-opacity": 0.15, "overlay-padding": 4}}
   ];
 
   // Members of reports the answer did not use start folded: they are kept here until the report is clicked.
@@ -959,7 +1008,7 @@ __SCRIPTS__
   }
   cy.on("pan zoom", clampView);
   lockParents();
-  var MAX_FIT_ZOOM = 1.4;
+  var MAX_FIT_ZOOM = 1.4, baseZoom = 1, zoomPct = null;
   var userMoved = false;
   function fit(eles) {
     eles = eles || cy.elements(":visible");
@@ -969,6 +1018,8 @@ __SCRIPTS__
     // A few nodes would otherwise fill the frame at maximum zoom.
     if (cy.zoom() > MAX_FIT_ZOOM) { cy.zoom(MAX_FIT_ZOOM); cy.center(eles); }
     clampView();
+    baseZoom = cy.zoom();
+    updateZoomText();
   }
 
   // The frame may be laid out after the graph is drawn (hidden section, fullscreen): refit until the person moves it.
@@ -1016,146 +1067,260 @@ __SCRIPTS__
     onlyBox.parentNode.title = "回答沒有引用任何實體、關係、社群報告或其出處段落";
   }
 
-  // ---------- 統計 ----------
-  var parts = [];
-  if (isEntity) {
-    parts.push("實體 " + stats.entities + "（與回答相關 " + stats.related_entities + "）");
-    parts.push("關係 " + stats.relationships + "（相關 " + stats.related_relationships + "）");
-    parts.push("社群報告 " + stats.regions + "（引用 " + stats.cited_reports + "）");
-  } else {
-    parts.push("社群報告 " + stats.reports + "（回答引用 " + stats.cited_reports + "，與回答相關 " + stats.related_reports + "）");
-    if (stats.entities) parts.push("成員實體 " + stats.entities + "、關係 " + stats.relationships + "（透過報告間接使用）");
-  }
-  if (stats.folded_entities) parts.push("另有 " + stats.folded_entities + " 個成員收合中（點虛線大圓點展開）");
-  if (graph.truncated) parts.push("已截斷 " + graph.truncated + " 個");
-  document.getElementById("stats").textContent = parts.join("｜");
+  // ---------- 項目類型與狀態的白話說明 ----------
+  var TYPE_INFO = {
+    COMPONENT: ["零件", "車上的零件或總成，例如煞車來令片、卡鉗、感知器、控制模組。"],
+    DTC_CODE: ["故障碼", "診斷故障碼（DTC），例如 P0705。看到它就知道是哪個系統回報了問題。"],
+    SPECIFICATION: ["規格", "手冊規定的數值或限制，例如扭力、間隙、磨損極限。"],
+    PROCEDURE: ["作業程序", "要執行的一個步驟或流程，例如拆卸卡鉗、排放油液。"],
+    TOOL: ["工具", "作業需要用到的專用工具或設備。"],
+    SYSTEM: ["系統", "由多個零件組成的系統，例如煞車系統、CAN 網路。"],
+    WARNING: ["警告", "安全提醒或注意事項。"],
+    CAUTION: ["注意", "操作時要小心的地方。"],
+    NOTE: ["備註", "補充說明。"],
+    PERSON: ["人員", "文件中提到的人。"],
+    ORGANIZATION: ["組織", "文件中提到的公司或單位。"],
+    GEO: ["地點", "文件中提到的地點。"],
+    EVENT: ["事件", "文件中提到的事件。"]
+  };
+  function typeName(type) { var info = TYPE_INFO[String(type).toUpperCase()]; return info ? info[0] : type; }
+  var STATUS_INFO = {
+    cited: {name: "答案直接引用", color: "#ff6b6b", ring: true,
+      text: "答案文字裡直接標出了這一項，是模型明確拿來回答的依據。", pick: ".cited"},
+    related: {name: isEntity ? "出處被答案引用" : "含有答案引用的內容", color: "#f5c451", ring: true,
+      text: isEntity ? "答案沒有直接標它，但它是從答案所引用的手冊段落整理出來的，所以和答案有關。"
+                     : "這個群組裡有項目來自答案引用的手冊段落，所以和答案有關。", pick: ".related"},
+    dim: {name: "查到但答案沒用到", color: "#5b6b86", ring: false,
+      text: "檢索時一起撈到，但答案沒有引用它，也和引用的段落無關。可以放心先略過。", pick: ".unrelated"},
+    group: {name: "主題群組", color: "#6aa0ff", ring: true, dashed: true,
+      text: "系統會先把相關的項目分成一個個主題群組，每組有一份摘要。虛線大圓點裡還有成員，點一下就會展開；展開後群組變成一個框，裡面是它的成員。", pick: ".report, .region"},
+    primer: {name: "起手群組", color: "#8fb0ff", ring: true,
+      text: "DRIFT 先挑和問題最像的幾個群組當起點，再往下追問細節。", pick: ".primer"}
+  };
 
-  // ---------- 圖例 ----------
+  // ---------- 統計（簡短版，詳細數字在右側面板） ----------
+  var shortStats = isEntity
+    ? stats.regions + " 群組 · " + stats.entities + " 項目 · " + stats.relationships + " 關係"
+    : stats.reports + " 群組 · " + (stats.entities || 0) + " 項目（成員）";
+  document.getElementById("stats").textContent = shortStats + (graph.truncated ? " · 已截斷 " + graph.truncated + " 個" : "");
+
+  // ---------- 圖例：每個項目都能點，右側會說明它代表什麼 ----------
   var legend = document.getElementById("legend");
-  function legendItem(color, text, ring, type) {
-    var span = document.createElement("span"), dot = document.createElement("i");
-    dot.style.background = ring ? "transparent" : color;
-    if (!ring) dot.style.boxShadow = "0 0 6px " + color;
-    if (ring) dot.style.border = "2.5px solid " + color;
-    span.appendChild(dot); span.appendChild(document.createTextNode(text)); legend.appendChild(span);
-    if (type != null) {
-      // Click a type to hide or show every entity of it (display only: nothing is re-laid out).
-      span.className = "filter"; span.title = "點一下隱藏／顯示這個類型";
-      span.addEventListener("click", function () {
-        var off = span.classList.toggle("off");
-        cy.nodes(".entity").filter(function (n) { return n.data("type") === type; }).toggleClass("hidden", off);
-        drawMinimap();
+  var legendChips = {};
+  function chip(row, key, label, paint) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "chip";
+    var dot = document.createElement("i"); paint(dot);
+    b.appendChild(dot); b.appendChild(document.createTextNode(label));
+    row.appendChild(b); legendChips[key] = b;
+    return b;
+  }
+  (function buildLegend() {
+    var types = graph.legend || [];
+    if (types.length) {
+      var t1 = document.createElement("div"); t1.className = "ttl"; t1.textContent = "項目類型（點一下看說明）";
+      var row1 = document.createElement("div"); row1.className = "grp";
+      row1.appendChild(t1); legend.appendChild(row1);
+      types.forEach(function (item) {
+        var b = chip(row1, "type:" + item.label, typeName(item.label), function (dot) {
+          dot.style.background = item.color; dot.style.boxShadow = "0 0 6px " + item.color + "88";
+        });
+        b.addEventListener("click", function () { showTypeInfo(item.label, item.color); });
       });
     }
-  }
-  (graph.legend || []).forEach(function (item) { legendItem(item.color, item.label, false, item.label); });
-  (function () {
-    var square = document.createElement("span"), mark = document.createElement("i");
-    mark.style.background = "#1e293b"; mark.style.border = "1.5px dashed #38bdf8";
-    square.appendChild(mark); square.appendChild(document.createTextNode("大圓點＝主題群組，點一下展開"));
-    legend.appendChild(square);
+    var t2 = document.createElement("div"); t2.className = "ttl"; t2.textContent = "顏色與外框代表什麼";
+    var row2 = document.createElement("div"); row2.className = "grp";
+    row2.appendChild(t2); legend.appendChild(row2);
+    var keys = ["cited", "related", "dim", "group"].concat(graph.method === "drift" ? ["primer"] : []);
+    keys.forEach(function (key) {
+      var info = STATUS_INFO[key];
+      var b = chip(row2, "status:" + key, info.name, function (dot) {
+        if (info.ring) {
+          dot.style.background = "transparent"; dot.style.border = "2px " + (info.dashed ? "dashed " : "solid ") + info.color;
+        } else { dot.style.background = info.color; dot.style.opacity = ".7"; }
+      });
+      b.addEventListener("click", function () { showStatusInfo(key); });
+    });
   })();
-  legendItem("#64748b", "暗淡＝查到但答案沒用到");
-  legendItem("#dc2626", "回答直接引用", true);
-  if (isEntity) legendItem("#f59e0b", "出處段落被回答引用", true);
-  else legendItem("#f59e0b", "含有回答引用段落中的實體", true);
-  if (graph.method === "drift") legendItem("#1e3a8a", "起手報告", true);
+  function setActiveChip(key) {
+    Object.keys(legendChips).forEach(function (k) { legendChips[k].classList.toggle("active", k === key); });
+  }
 
-  // ---------- 詳情側欄 ----------
+  // ---------- 右側面板 ----------
   var panel = document.getElementById("panel");
   function el(tag, text, cls) { var node = document.createElement(tag); if (text != null) node.textContent = text; if (cls) node.className = cls; return node; }
-  function tag(text, cls) { return el("span", text, "tag" + (cls ? " " + cls : "")); }
-  function intro() {
-    panel.innerHTML = "";
-    if (graph.message) panel.appendChild(el("p", graph.message, "note"));
-    var intros = {
-      entity: "大方框是主題群組（社群報告），圓點是零件、故障碼等項目，連線是它們之間的關係。紅框是答案直接引用的；橘框是答案引用的手冊段落有提到它；淡色的只是一起查到、答案沒用到。圓點越大代表和越多項目有關。",
-      global: "Global 只讀各主題群組的摘要。圓點越大代表這個群組越重要。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組；群組裡的圓點是這個主題的主要項目，模型是透過群組摘要間接用到它們。",
-      drift: "DRIFT 會先挑幾個和問題最像的主題群組（深藍雙線框）起手，再追問細節。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組。虛線的大圓點裡還有成員，直接點一下就會展開；展開後可在右側按「收合成員」收起來。"
-    };
-    panel.appendChild(el("h3", isEntity ? "這次回答用到的圖譜" : "這次回答用到的社群報告"));
-    panel.appendChild(el("p", isEntity ? intros.entity : (intros[graph.method] || intros.global), "muted"));
-    panel.appendChild(el("p", "滾輪縮放、拖曳平移；點一個項目看詳情，再按「只看它和鄰居」可以聚焦；拖曳「框選放大」可以放大一塊；點下方圖例的類型可以隱藏或顯示。", "muted"));
+  function tag(text, cls, color) {
+    var t = el("span", null, "tag" + (cls ? " " + cls : ""));
+    if (color) { var dot = el("i"); dot.style.background = color; t.appendChild(dot); }
+    t.appendChild(document.createTextNode(text)); return t;
   }
-  function action(text, handler, primary) {
-    var b = el("button", text, "act" + (primary ? " primary" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
+  function action(text, handler, primary, small) {
+    var b = el("button", text, "act" + (primary ? " primary" : "") + (small ? " small" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
   }
   function evidenceId(label) { var m = /^(E\d+)\s/.exec(label); return m ? m[1] : ""; }
+  function begin(eyebrow) {
+    panel.innerHTML = ""; setActiveChip(null);
+    if (eyebrow) panel.appendChild(el("div", eyebrow, "eyebrow"));
+  }
+  function tile(value, label) { var t = el("div", null, "tile"); t.appendChild(el("b", String(value))); t.appendChild(el("span", label)); return t; }
+  function intro() {
+    begin("這次回答用到的圖譜");
+    if (graph.message) panel.appendChild(el("p", graph.message, "note"));
+    panel.appendChild(el("h3", isEntity ? "答案參考了哪些資料" : "答案參考了哪些主題"));
+    var tiles = el("div", null, "tiles");
+    if (isEntity) {
+      tiles.appendChild(tile(stats.regions, "主題群組")); tiles.appendChild(tile(stats.entities, "項目"));
+      tiles.appendChild(tile(stats.relationships, "關係"));
+    } else {
+      tiles.appendChild(tile(stats.reports, "主題群組")); tiles.appendChild(tile(stats.related_reports, "與答案相關"));
+      tiles.appendChild(tile(stats.entities || 0, "成員項目"));
+    }
+    panel.appendChild(tiles);
+    var lead = {
+      drift: "DRIFT 會先挑幾個和問題最像的主題群組起手，再往下追問細節。",
+      global: "Global 只讀各主題群組的摘要，答案是由這些摘要整合出來的。",
+      entity: "每個圓點是一個零件、故障碼或規格，連線代表它們在手冊裡有關聯。"
+    };
+    panel.appendChild(el("p", isEntity ? lead.entity : (lead[graph.method] || lead.global), "desc"));
+    panel.appendChild(el("div", "怎麼看這張圖", "sect"));
+    var ul = el("ul", null, "howto");
+    ["圓點越大，代表它和越多項目有關。",
+     "金色外框是答案用到的，珊瑚紅外框是答案直接引用的，暗淡的是查到但沒用到。",
+     "點下方圖例，可以看每一種類型代表什麼。",
+     "點任一項目看詳情，再按「只看它和鄰居」聚焦。"].forEach(function (t) { ul.appendChild(el("li", t)); });
+    panel.appendChild(ul);
+    if (stats.folded_entities) panel.appendChild(el("p", "另有 " + stats.folded_entities + " 個成員收在虛線大圓點裡，點一下就會展開。", "muted"));
+  }
+  function showTypeInfo(type, color) {
+    begin("項目類型");
+    setActiveChip("type:" + type);
+    var info = TYPE_INFO[String(type).toUpperCase()];
+    panel.appendChild(el("h3", typeName(type)));
+    var chips = el("div", null, "chips");
+    chips.appendChild(tag(String(type), "", color));
+    var members = cy.nodes(".entity").filter(function (n) { return n.data("type") === type; });
+    chips.appendChild(tag("本圖 " + members.length + " 個"));
+    panel.appendChild(chips);
+    panel.appendChild(el("p", info ? info[1] : "索引自動歸類為「" + type + "」的項目。", "desc"));
+    if (members.length) {
+      panel.appendChild(el("div", "例子（連線最多的）", "sect"));
+      var list = el("ul");
+      members.sort(function (a, b) { return b.data("degree") - a.data("degree"); }).slice(0, 5).forEach(function (n) {
+        var b = el("button", null, "rel"); b.type = "button"; b.appendChild(document.createTextNode(n.data("label")));
+        b.addEventListener("click", function () { pick(n); });
+        list.appendChild(b);
+      });
+      panel.appendChild(list);
+      var hidden = legendChips["type:" + type] && legendChips["type:" + type].classList.contains("off");
+      panel.appendChild(action("只看這一類", function () { focusOn(members); }, true));
+      panel.appendChild(action(hidden ? "重新顯示這一類" : "先隱藏這一類", function () { toggleType(type); showTypeInfo(type, color); }));
+    }
+  }
+  function toggleType(type) {
+    var b = legendChips["type:" + type]; if (!b) return;
+    var off = b.classList.toggle("off");
+    cy.nodes(".entity").filter(function (n) { return n.data("type") === type; }).toggleClass("hidden", off);
+    drawMinimap();
+  }
+  function showStatusInfo(key) {
+    var info = STATUS_INFO[key];
+    begin("顏色與外框");
+    setActiveChip("status:" + key);
+    panel.appendChild(el("h3", info.name));
+    var chips = el("div", null, "chips");
+    var count = cy.elements(info.pick).nodes().length;
+    chips.appendChild(tag("本圖 " + count + " 個", key === "cited" ? "hot" : (key === "related" ? "warm" : "")));
+    panel.appendChild(chips);
+    panel.appendChild(el("p", info.text, "desc"));
+    if (count) panel.appendChild(action("標出這些項目", function () { focusOn(cy.elements(info.pick).nodes()); }, true));
+  }
+  function pick(node) {
+    // Used by lists in the panel: glide to the item and show it.
+    if (node.removed()) return;
+    cy.elements().unselect(); node.select();
+    userMoved = true;
+    cy.animate({zoom: Math.max(cy.zoom(), 1.1), center: {eles: node}}, {duration: reduceMotion ? 0 : 450, easing: "ease-in-out-cubic"});
+    show(node);
+  }
   function show(ele) {
     var d = ele.data();
-    panel.innerHTML = "";
+    setActiveChip(null);
     if (d.kind === "entity") {
+      begin("項目 · " + typeName(d.type));
       panel.appendChild(el("h3", d.label));
-      var tags = el("div");
-      tags.appendChild(tag(d.type));
-      tags.appendChild(tag("連線數 " + d.degree));
-      if (d.cited) tags.appendChild(tag("回答引用 Entities (" + d.hrid + ")", "hot"));
-      else if (d.related) tags.appendChild(tag("出處段落被回答引用", "warm"));
-      if (d.indirect) tags.appendChild(tag("社群成員，透過報告間接使用"));
-      else if (!d.in_context) tags.appendChild(tag("不在 context，僅為關係端點"));
+      var tags = el("div", null, "chips");
+      tags.appendChild(tag(typeName(d.type), "", d.color));
+      tags.appendChild(tag("連線 " + d.degree));
+      if (d.cited) tags.appendChild(tag("答案直接引用", "hot"));
+      else if (d.related) tags.appendChild(tag("出處被答案引用", "warm"));
+      if (d.indirect) tags.appendChild(tag("透過群組間接使用"));
+      else if (!d.in_context) tags.appendChild(tag("僅為關係端點"));
       panel.appendChild(tags);
-      if (ele.parent().length) panel.appendChild(el("p", "所屬社群：" + ele.parent().data("label"), "muted"));
+      if (ele.parent().length) panel.appendChild(el("p", "所屬群組：" + ele.parent().data("label"), "muted"));
       if (d.description) panel.appendChild(el("p", d.description, "desc"));
-      panel.appendChild(el("strong", "本次檢索到的出處"));
+      panel.appendChild(action(focusRoot ? "加入聚焦" : "只看它和鄰居", function () { focusOn(ele, !!focusRoot); }, true));
+      panel.appendChild(el("div", "本次檢索到的出處", "sect"));
       if (d.pages && d.pages.length) {
-        var list = el("ul");
         d.pages.forEach(function (page) {
-          var item = el("li", page + " "), id = evidenceId(page);
+          var row = el("div", null, "src"), id = evidenceId(page);
+          row.appendChild(el("span", page));
           if (id && window.parent !== window) {
-            item.appendChild(action("查看原文", function () { window.parent.postMessage({type: "graph-evidence", evidenceId: id}, "*"); }));
+            row.appendChild(action("查看原文", function () { window.parent.postMessage({type: "graph-evidence", evidenceId: id}, "*"); }, false, true));
           }
-          list.appendChild(item);
+          panel.appendChild(row);
         });
-        if (d.page_count > d.pages.length) list.appendChild(el("li", "另有 " + (d.page_count - d.pages.length) + " 筆"));
-        panel.appendChild(list);
+        if (d.page_count > d.pages.length) panel.appendChild(el("p", "另有 " + (d.page_count - d.pages.length) + " 筆", "muted"));
       } else {
-        panel.appendChild(el("p", "這個實體的出處段落都不在本次 Evidence 中。", "muted"));
+        panel.appendChild(el("p", "這個項目的出處段落不在本次檢索到的證據裡。", "muted"));
       }
-      panel.appendChild(action("只看它和鄰居", function () { focusOn(ele); }, true));
       var neighbors = ele.connectedEdges(":visible");
       if (neighbors.length) {
-        panel.appendChild(el("strong", "關係（" + neighbors.length + "）"));
+        panel.appendChild(el("div", "相關項目（" + neighbors.length + "）", "sect"));
         var rel = el("ul");
         neighbors.slice(0, 15).forEach(function (edge) {
           var other = edge.source().id() === ele.id() ? edge.target() : edge.source();
-          rel.appendChild(el("li", other.data("label") + "：" + edge.data("label")));
+          var b = el("button", null, "rel"); b.type = "button";
+          b.appendChild(document.createTextNode(other.data("label")));
+          if (edge.data("label")) b.appendChild(el("small", edge.data("label")));
+          b.addEventListener("click", function () { pick(other); });
+          rel.appendChild(b);
         });
         panel.appendChild(rel);
       }
     } else if (d.kind === "relationship") {
+      begin("關係");
       panel.appendChild(el("h3", d.source_label + " → " + d.target_label));
-      var rtags = el("div");
+      var rtags = el("div", null, "chips");
       rtags.appendChild(tag("權重 " + d.weight));
-      if (d.cited) rtags.appendChild(tag("回答引用 Relationships (" + d.hrid + ")", "hot"));
-      else if (d.related) rtags.appendChild(tag("出處段落被回答引用", "warm"));
+      if (d.cited) rtags.appendChild(tag("答案直接引用", "hot"));
+      else if (d.related) rtags.appendChild(tag("出處被答案引用", "warm"));
       panel.appendChild(rtags);
       panel.appendChild(el("p", d.description, "desc"));
-      panel.appendChild(action("只看這條關係的兩端", function () { focusOn(ele.connectedNodes()); }, true));
+      panel.appendChild(action("只看這條關係的兩端", function () { focusOn(ele.connectedNodes(), !!focusRoot); }, true));
     } else {
+      begin("主題群組");
       panel.appendChild(el("h3", d.label));
-      var ctags = el("div");
-      ctags.appendChild(tag("社群 " + d.community));
+      var ctags = el("div", null, "chips");
+      ctags.appendChild(tag("群組 " + d.community));
       ctags.appendChild(tag("層級 " + d.level));
-      if (d.rank) ctags.appendChild(tag("rank " + d.rank));
       if (d.stage) ctags.appendChild(tag(d.stage));
-      if (d.cited) ctags.appendChild(tag("回答引用 Reports (" + d.community + ")", "hot"));
-      else if (d.related) ctags.appendChild(tag("含有回答引用段落中的實體", "warm"));
+      if (d.cited) ctags.appendChild(tag("答案直接引用", "hot"));
+      else if (d.related) ctags.appendChild(tag("含有答案引用的內容", "warm"));
       panel.appendChild(ctags);
-      if (d.kind === "region") panel.appendChild(el("p", "本圖中的成員實體：" + (d.member_count || 0), "muted"));
+      if (d.kind === "region") panel.appendChild(el("p", "本圖中的成員：" + (d.member_count || 0), "muted"));
       if (foldedNodes[d.id] && foldedNodes[d.id].length) {
         panel.appendChild(action("展開成員（" + foldedNodes[d.id].length + "）", function () { expand(ele); }, true));
       } else if (ele.isParent() && ele.children(".entity.indirect").length) {
         panel.appendChild(action("收合成員", function () { collapse(ele); }));
       }
-      panel.appendChild(action("只看它和鄰居", function () { focusOn(ele); }, !foldedNodes[d.id]));
-      if (d.summary) panel.appendChild(el("p", d.summary, "desc"));
+      panel.appendChild(action(focusRoot ? "加入聚焦" : "只看它和鄰居", function () { focusOn(ele, !!focusRoot); }, !foldedNodes[d.id]));
+      if (d.summary) { panel.appendChild(el("div", "摘要", "sect")); panel.appendChild(el("p", d.summary, "desc")); }
     }
   }
   intro();
   cy.on("tap", "node, edge", function (event) { show(event.target); });
   cy.on("tap", function (event) { if (event.target === cy) { intro(); cy.elements().unselect(); } });
 
-  // ---------- 聚焦、懸停高亮、提示 ----------
+  // ---------- 聚焦（可累加）、懸停高亮、提示 ----------
   var focusRoot = null, unfocusBtn = document.getElementById("unfocus"), depthSel = document.getElementById("depth");
   function neighborhood(eles, depth) {
     var set = eles.union(eles.descendants()).union(eles.ancestors());
@@ -1168,23 +1333,25 @@ __SCRIPTS__
     var nodes = set.nodes();
     return set.union(nodes.edgesWith(nodes));
   }
-  function focusOn(eles) {
-    focusRoot = eles;
+  // While focused, clicking any dimmed item adds it (and its neighbours) instead of having to clear first.
+  function focusOn(eles, additive) {
+    focusRoot = (additive && focusRoot) ? focusRoot.union(eles) : eles;
     cy.elements().removeClass("dim faded");
-    var set = neighborhood(eles, parseInt(depthSel.value, 10) || 1);
+    var set = neighborhood(focusRoot, parseInt(depthSel.value, 10) || 1);
     cy.elements().not(set).addClass("dim");
-    unfocusBtn.disabled = false;
-    cy.animate({fit: {eles: set.nodes(), padding: 60}, duration: 350});
-    if (cy.zoom() > MAX_FIT_ZOOM) cy.zoom(MAX_FIT_ZOOM);
+    unfocusBtn.hidden = false;
+    unfocusBtn.textContent = "清除聚焦（" + focusRoot.nodes().filter(function (n) { return !n.isParent(); }).length + "）";
+    cy.animate({fit: {eles: set.nodes(), padding: 70}, duration: reduceMotion ? 0 : 380, easing: "ease-in-out-cubic"});
     userMoved = true;
   }
   function unfocus() {
-    focusRoot = null; unfocusBtn.disabled = true;
+    focusRoot = null; unfocusBtn.hidden = true;
     cy.elements().removeClass("dim faded");
     fit(); drawMinimap();
   }
   unfocusBtn.addEventListener("click", unfocus);
   depthSel.addEventListener("change", function () { if (focusRoot) focusOn(focusRoot); });
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape" && focusRoot) unfocus(); });
 
   var tip = document.getElementById("tip");
   cy.on("mouseover", "node, edge", function (event) {
@@ -1194,8 +1361,9 @@ __SCRIPTS__
       cy.elements().not(nb).addClass("faded");
     }
     var text = d.kind === "relationship" ? d.source_label + " → " + d.target_label : d.label;
-    if (d.type) text += "（" + d.type + "）";
-    if (d.foldedCount) text += "｜點一下可展開 " + d.foldedCount + " 個成員";
+    if (d.type) text += "（" + typeName(d.type) + "）";
+    if (d.foldedCount) text += "｜點一下展開 " + d.foldedCount + " 個成員";
+    else if (focusRoot && ele.hasClass("dim")) text += "｜點一下加入聚焦";
     tip.textContent = text; tip.style.display = "block";
   });
   cy.on("mousemove", "node, edge", function (event) {
@@ -1220,8 +1388,8 @@ __SCRIPTS__
   // Tapping an item glides the view to it (zooming in a little when the map is far out).
   cy.on("tap", "node", function (event) {
     var node = event.target;
-    if (foldedNodes[node.id()] && foldedNodes[node.id()].length) { expand(node); return; }  // a square opens on click
-    if (focusRoot) return;
+    if (foldedNodes[node.id()] && foldedNodes[node.id()].length) { expand(node); return; }  // a folded dot opens on click
+    if (focusRoot) { if (node.hasClass("dim")) focusOn(node, true); return; }  // add to the focus instead of clearing it
     userMoved = true;
     var zoom = Math.max(cy.zoom(), node.isParent() ? Math.min(cy.zoom() * 1.3, 1.1) : 1.1);
     cy.animate({zoom: zoom, center: {eles: node}}, {duration: reduceMotion ? 0 : 450, easing: "ease-in-out-cubic"});
@@ -1249,11 +1417,13 @@ __SCRIPTS__
   });
   cy.on("free", "node", function () { dragLast = null; });
   // A slow, small drift of every free item so the map feels alive; paused while dragging, focused or hidden.
+  var driftOn = true;
+  document.getElementById("drift-toggle").addEventListener("change", function (e) { driftOn = e.target.checked; });
   var driftNodes = null, driftStart = performance.now(), lastDrift = 0, dragging2 = false;
   cy.on("grab", function () { dragging2 = true; }); cy.on("free", function () { dragging2 = false; });
   function drift(now) {
     requestAnimationFrame(drift);
-    if (reduceMotion || document.hidden || dragging2 || focusRoot || now - lastDrift < 40) return;
+    if (reduceMotion || !driftOn || document.hidden || dragging2 || focusRoot || now - lastDrift < 40) return;
     lastDrift = now;
     var t = (now - driftStart) / 1000;
     cy.batch(function () {
@@ -1269,11 +1439,32 @@ __SCRIPTS__
   }
   requestAnimationFrame(drift);
 
-  // ---------- 框選放大 ----------
-  var boxMode = false, boxBtn = document.getElementById("box-zoom"), boxEl = null, boxStart = null;
-  function setBox(on) { boxMode = on; boxBtn.classList.toggle("on", on); cyBox.style.cursor = on ? "crosshair" : ""; }
-  boxBtn.addEventListener("click", function () { setBox(!boxMode); });
-  window.addEventListener("keydown", function (event) { if (event.key === "Escape" && boxMode) setBox(false); });
+  // ---------- 滑鼠操作：空白處拖曳＝框選放大；空白鍵或右鍵拖曳＝平移；滾輪平滑縮放 ----------
+  cy.userPanningEnabled(false); cy.userZoomingEnabled(false); cy.boxSelectionEnabled(false);
+  // Touch screens have no right button or space bar: give them Cytoscape's own pan and pinch.
+  window.addEventListener("touchstart", function () { cy.userPanningEnabled(true); cy.userZoomingEnabled(true); }, {once: true, passive: true});
+  var spaceDown = false, panning = null, boxEl = null, boxStart = null;
+  function setCursor() { cyBox.style.cursor = panning ? "grabbing" : (spaceDown ? "grab" : ""); }
+  window.addEventListener("keydown", function (event) {
+    if (event.code === "Space" && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(event.target.tagName)) { spaceDown = true; setCursor(); event.preventDefault(); }
+  });
+  window.addEventListener("keyup", function (event) { if (event.code === "Space") { spaceDown = false; setCursor(); } });
+  cy.on("mouseover", function (event) { if (event.target === cy) cyBox.style.cursor = spaceDown ? "grab" : "crosshair"; else cyBox.style.cursor = "pointer"; });
+  cy.on("mouseout", function (event) { if (event.target !== cy) cyBox.style.cursor = spaceDown ? "grab" : "crosshair"; });
+  cyBox.style.cursor = "crosshair";
+
+  cyBox.addEventListener("contextmenu", function (event) { event.preventDefault(); });
+  cyBox.addEventListener("mousedown", function (event) {
+    if (event.button === 1 || event.button === 2 || (event.button === 0 && spaceDown)) {
+      event.stopPropagation(); event.preventDefault();
+      panning = {x: event.clientX, y: event.clientY}; userMoved = true; setCursor();
+    }
+  }, true);
+  window.addEventListener("mousemove", function (event) {
+    if (panning) { cy.panBy({x: event.clientX - panning.x, y: event.clientY - panning.y}); panning = {x: event.clientX, y: event.clientY}; }
+    if (boxStart) drawBox(event);
+  });
+
   function boxRect(event) {
     var r = cyBox.getBoundingClientRect(), x = event.clientX - r.left, y = event.clientY - r.top;
     var x1 = Math.max(0, Math.min(boxStart.x, x)), y1 = Math.max(0, Math.min(boxStart.y, y));
@@ -1283,28 +1474,65 @@ __SCRIPTS__
     var b = boxRect(event);
     boxEl.style.left = b.x + "px"; boxEl.style.top = b.y + "px"; boxEl.style.width = b.w + "px"; boxEl.style.height = b.h + "px";
   }
-  // Capture phase: the drag belongs to the box, so Cytoscape must not also pan or grab.
-  cyBox.addEventListener("mousedown", function (event) {
-    if (event.button !== 0 || !(boxMode || event.shiftKey)) return;
-    event.stopPropagation(); event.preventDefault();
+  cy.on("mousedown", function (event) {
+    var oe = event.originalEvent;
+    if (event.target !== cy || !oe || oe.button !== 0 || spaceDown) return;
     var r = cyBox.getBoundingClientRect();
-    boxStart = {x: event.clientX - r.left, y: event.clientY - r.top};
+    boxStart = {x: oe.clientX - r.left, y: oe.clientY - r.top};
     boxEl = document.createElement("div"); boxEl.className = "selbox";
-    cyBox.parentNode.appendChild(boxEl); drawBox(event);
-  }, true);
-  window.addEventListener("mousemove", function (event) { if (boxStart) drawBox(event); });
+    cyBox.parentNode.appendChild(boxEl); drawBox(oe);
+  });
   window.addEventListener("mouseup", function (event) {
+    if (panning) { panning = null; setCursor(); }
     if (!boxStart) return;
     var b = boxRect(event); boxStart = null; boxEl.remove(); boxEl = null;
-    setBox(false);
-    if (b.w < 14 || b.h < 14) return;
+    if (b.w < 14 || b.h < 14) return;  // a plain click, not a box
     var z = cy.zoom(), p = cy.pan();
     var target = Math.min(cy.maxZoom(), z * Math.min(cy.width() / b.w, cy.height() / b.h) * 0.92);
     var mx = (b.x + b.w / 2 - p.x) / z, my = (b.y + b.h / 2 - p.y) / z;
-    userMoved = true;
+    userMoved = true; zoomTarget = null;
     cy.animate({zoom: target, pan: {x: cy.width() / 2 - mx * target, y: cy.height() / 2 - my * target}},
-      {duration: reduceMotion ? 0 : 500, easing: "ease-in-out-cubic"});
+      {duration: reduceMotion ? 0 : 520, easing: "ease-in-out-cubic"});
   });
+
+  // Wheel: ease toward the target zoom around the pointer, so each notch visibly glides.
+  var zoomTarget = null, zoomAnchor = null, zoomRaf = 0;
+  function clampZoom(value) { return Math.min(cy.maxZoom(), Math.max(cy.minZoom(), value)); }
+  function stepZoom() {
+    zoomRaf = 0;
+    if (zoomTarget == null) return;
+    var z = cy.zoom(), diff = zoomTarget - z;
+    if (reduceMotion || Math.abs(diff) / z < 0.004) { cy.zoom({level: zoomTarget, renderedPosition: zoomAnchor}); zoomTarget = null; return; }
+    cy.zoom({level: z + diff * 0.2, renderedPosition: zoomAnchor});
+    zoomRaf = requestAnimationFrame(stepZoom);
+  }
+  cyBox.addEventListener("wheel", function (event) {
+    event.preventDefault(); userMoved = true;
+    var r = cyBox.getBoundingClientRect();
+    zoomAnchor = {x: event.clientX - r.left, y: event.clientY - r.top};
+    zoomTarget = clampZoom((zoomTarget || cy.zoom()) * Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0024)));
+    if (!zoomRaf) zoomRaf = requestAnimationFrame(stepZoom);
+  }, {passive: false});
+
+  // Zoom readout: 100% is the "whole graph" view; it pulses on every change.
+  zoomPct = document.getElementById("zoom-pct");
+  var lastPct = "";
+  function updateZoomText() {
+    if (!zoomPct) return;
+    document.getElementById("minimap").classList.toggle("show", cy.zoom() / baseZoom > 1.12);
+    var text = Math.round(cy.zoom() / baseZoom * 100) + "%";
+    if (text === lastPct) return;
+    lastPct = text; zoomPct.textContent = text;
+    zoomPct.classList.remove("pulse"); void zoomPct.offsetWidth; zoomPct.classList.add("pulse");
+  }
+  cy.on("zoom", updateZoomText);
+  function zoomBy(factor) {
+    zoomTarget = null; userMoved = true;
+    cy.animate({zoom: {level: clampZoom(cy.zoom() * factor), renderedPosition: {x: cy.width() / 2, y: cy.height() / 2}}},
+      {duration: reduceMotion ? 0 : 260, easing: "ease-out-cubic"});
+  }
+  document.getElementById("zoom-in").addEventListener("click", function () { zoomBy(1.4); });
+  document.getElementById("zoom-out").addEventListener("click", function () { zoomBy(1 / 1.4); });
 
   // ---------- 展開／收合社群成員 ----------
   function flushEdges() {
@@ -1444,19 +1672,19 @@ __SCRIPTS__
       box.x1 = Math.min(box.x1, l[0] - half); box.x2 = Math.max(box.x2, l[0] + half);
       box.y1 = Math.min(box.y1, l[1] - l[2]); box.y2 = Math.max(box.y2, l[1] + l[2] / 3);
       out.push('<text x="' + num(l[0]) + '" y="' + num(l[1]) + '" font-size="' + l[2] + '" font-weight="' + l[4] +
-        '" text-anchor="middle" fill="#e2e8f0" stroke="#0d1224" stroke-width="3" paint-order="stroke">' + xml(l[3]) + '</text>');
+        '" text-anchor="middle" fill="#e2e8f0" stroke="#0f1623" stroke-width="3" paint-order="stroke">' + xml(l[3]) + '</text>');
     });
     var w = box.x2 - box.x1 + 2 * pad, h = box.y2 - box.y1 + 2 * pad;
     var svg = '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<svg xmlns="http://www.w3.org/2000/svg" width="' + num(w) + '" height="' + num(h) + '" viewBox="' +
       num(box.x1 - pad) + ' ' + num(box.y1 - pad) + ' ' + num(w) + ' ' + num(h) + '" font-family="system-ui, \'Noto Sans TC\', sans-serif">\n' +
-      '<rect x="' + num(box.x1 - pad) + '" y="' + num(box.y1 - pad) + '" width="' + num(w) + '" height="' + num(h) + '" fill="#0d1224"/>\n' +
+      '<rect x="' + num(box.x1 - pad) + '" y="' + num(box.y1 - pad) + '" width="' + num(w) + '" height="' + num(h) + '" fill="#0f1623"/>\n' +
       out.join("\n") + "\n</svg>\n";
     download(new Blob([svg], {type: "image/svg+xml"}), "svg");
   }
   function exportPng() {
     // The whole graph at twice the model scale, so entity and relationship labels are drawn too.
-    download(cy.png({full: true, scale: 2, bg: "#0d1224", output: "blob", maxWidth: 8000, maxHeight: 8000}), "png");
+    download(cy.png({full: true, scale: 2, bg: "#0f1623", output: "blob", maxWidth: 8000, maxHeight: 8000}), "png");
   }
   document.getElementById("export-svg").addEventListener("click", exportSvg);
   document.getElementById("export-png").addEventListener("click", exportPng);
@@ -1488,7 +1716,7 @@ __SCRIPTS__
     });
     ctx.globalAlpha = 1;
     var ext = cy.extent();
-    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+    ctx.strokeStyle = "#4c8dff"; ctx.lineWidth = 2;
     ctx.strokeRect(ox + ext.x1 * scale, oy + ext.y1 * scale, ext.w * scale, ext.h * scale);
   }
   function scheduleMinimap() { if (!pending) { pending = true; requestAnimationFrame(drawMinimap); } }
