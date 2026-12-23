@@ -310,3 +310,11 @@ class PageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_answer_links_map_cited_sentences_to_nodes():
+    graph = {"elements": [{"data": {"id": "e3"}}, {"data": {"id": "r7"}}, {"data": {"id": "c1"}}]}
+    answer = "煞車片要更換。[Data: Entities (3, 99); Relationships (7)] 另一句沒有引用。 報告說明。[Data: Reports (1)]"
+    links = query_graph.answer_links(answer, graph)
+    assert [item["ids"] for item in links] == [["e3", "r7"], ["c1"]]
+    assert links[0]["text"].startswith("煞車片要更換")

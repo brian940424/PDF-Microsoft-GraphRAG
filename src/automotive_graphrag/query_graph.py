@@ -195,6 +195,28 @@ def _palette(keys: Sequence[str], colors: Sequence[str]) -> dict[str, str]:
     return {key: colors[index % len(colors)] for index, key in enumerate(keys)}
 
 
+def answer_links(answer: str | None, graph: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Answer sentences that carry ``[Data: …]`` citations, with the graph nodes each one points at."""
+    present = {str(element["data"].get("id")) for element in graph.get("elements", [])}
+    prefix = {"entities": "e", "relationships": "r", "reports": "c"}
+    links: list[dict[str, Any]] = []
+    for line in re.split(r"(?<=[。！？])(?!\s*\[)|(?<=[.!?])(?!\s*\[)\s+|\n+", answer or ""):
+        ids: list[str] = []
+        for block in _CITATION_BLOCK.finditer(line):
+            for name, values in _GROUP.findall(block.group(1)):
+                key = _GROUP_KEYS[name.lower()]
+                if key not in prefix:
+                    continue
+                for part in values.split(","):
+                    node_id = prefix[key] + part.strip()
+                    if part.strip().isdigit() and node_id in present and node_id not in ids:
+                        ids.append(node_id)
+        text = _CITATION_BLOCK.sub("", line).strip(" -*#\t")
+        if ids and text:
+            links.append({"text": _clip(text, 160), "ids": ids})
+    return links[:20]
+
+
 def build_query_graph(
     answer: str | None,
     context: Mapping[str, Any] | None,
@@ -210,6 +232,18 @@ def build_query_graph(
     members shown inside them come from the index; those of reports the answer did not use start folded).
     Basic uses no graph data.
     """
+    graph = _build_query_graph(answer, context, method, dataframes, evidence_values)
+    graph["answer_links"] = answer_links(answer, graph)
+    return graph
+
+
+def _build_query_graph(
+    answer: str | None,
+    context: Mapping[str, Any] | None,
+    method: str | None,
+    dataframes: Mapping[str, Any] | None = None,
+    evidence_values: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     method = (method or "").lower()
     dataframes = dataframes or {}
     if method == "basic":
@@ -780,6 +814,12 @@ button{font-family:inherit}
 #panel .sect{margin:18px 0 6px;font-size:11px;letter-spacing:.08em;font-weight:600;color:var(--muted);text-transform:uppercase}
 #panel .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
 #panel .tag{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:#c7d1e3;font-size:12px}
+#panel .step{display:flex;gap:8px;align-items:baseline;padding:2px 0}
+#panel .step b{flex:none;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px;text-align:center;line-height:20px}
+#panel .sent{display:block;width:100%;margin:0 0 6px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:#d6deec;text-align:left;cursor:pointer;font-size:12.5px;line-height:1.55}
+#panel .sent:hover{border-color:var(--accent);background:rgba(76,141,255,.08)}
+#panel .sent small{display:block;margin-top:3px;color:var(--accent)}
+#modebar{position:absolute;z-index:12;left:50%;top:12px;transform:translateX(-50%);padding:6px 14px;border-radius:999px;background:var(--accent);color:#fff;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.4);display:none}
 #panel .tag.link{cursor:pointer;border-color:var(--accent);color:#bcd3ff}
 #panel .tag.link:hover{background:rgba(76,141,255,.2)}
 #panel .tag.hot{border-color:rgba(255,107,107,.55);color:#ffb4b4}
@@ -847,6 +887,7 @@ __SCRIPTS__
   <label title="聚焦時，除了選到的項目，還顯示幾層鄰居">聚焦範圍
     <select id="depth"><option value="1">1 層鄰居</option><option value="2">2 層鄰居</option><option value="3">3 層鄰居</option></select>
   </label>
+  <button id="by-type" type="button" title="把項目依類型排成一欄一欄，方便比較" hidden>依類型排列</button>
   <button id="unfocus" type="button" hidden>清除聚焦</button>
   <button id="fullscreen" type="button" title="放大到整個畫面（Esc 離開）">全螢幕</button>
   <button id="export-svg" type="button" title="匯出目前顯示的圖（受「只看答案相關」影響）">SVG</button>
@@ -862,6 +903,7 @@ __SCRIPTS__
 <div id="wrap">
   <div id="cy"></div>
   <div id="tip"></div>
+  <div id="modebar"></div>
   <aside id="panel"></aside>
   <canvas id="minimap" width="336" height="224"></canvas>
   <div id="zoomhud">
@@ -931,6 +973,9 @@ __SCRIPTS__
     {selector: "edge.related", style: {"line-color": "#f5c451", "opacity": 0.9}},
     {selector: "edge.cited", style: {"line-color": "#ff6b6b", "opacity": 1}},
     {selector: ".hidden", style: {"display": "none"}},
+    {selector: ".flat", style: {"background-opacity": 0, "border-width": 0, "label": ""}},
+    {selector: "edge.onpath", style: {"line-color": "#4c8dff", "width": 5, "opacity": 1, "z-index": 9}},
+    {selector: "node.onpath", style: {"overlay-color": "#4c8dff", "overlay-opacity": 0.28, "overlay-padding": 7}},
     {selector: ".dim", style: {"opacity": 0.16}},
     {selector: ".faded", style: {"opacity": 0.14}},
     {selector: ":selected", style: {"overlay-color": "#4c8dff", "overlay-opacity": 0.22, "overlay-padding": 8}},
@@ -1198,6 +1243,18 @@ __SCRIPTS__
      "點下方圖例，可以看每一種類型代表什麼。",
      "點任一項目看詳情，再按「只看它和鄰居」聚焦。"].forEach(function (t) { ul.appendChild(el("li", t)); });
     panel.appendChild(ul);
+    var links = (graph.answer_links || []).map(function (l) {
+      return {text: l.text, nodes: cy.nodes().filter(function (n) { return l.ids.indexOf(n.id()) >= 0; })};
+    }).filter(function (l) { return l.nodes.length; });
+    if (links.length) {
+      panel.appendChild(el("div", "答案句子對照（點一下看圖上對應處）", "sect"));
+      links.forEach(function (l) {
+        var b = el("button", l.text, "sent"); b.type = "button";
+        b.appendChild(el("small", "對應 " + l.nodes.length + " 個項目 →"));
+        b.addEventListener("click", function () { focusOn(l.nodes, false); });
+        panel.appendChild(b);
+      });
+    }
     if (stats.folded_entities) panel.appendChild(el("p", "另有 " + stats.folded_entities + " 個成員收在虛線大圓點裡，點一下就會展開。", "muted"));
   }
   function showTypeInfo(type, color) {
@@ -1263,14 +1320,16 @@ __SCRIPTS__
       typeTag.title = "回到這個類型的說明"; typeTag.addEventListener("click", function () { showTypeInfo(d.type, d.color); });
       tags.appendChild(typeTag);
       tags.appendChild(tag("連線 " + d.degree));
-      if (d.cited) tags.appendChild(tag("答案直接引用", "hot"));
+      if (d.cited) tags.appendChild(tag("答案直接引用 Entities (" + d.hrid + ")", "hot"));
       else if (d.related) tags.appendChild(tag("出處被答案引用", "warm"));
       if (d.indirect) tags.appendChild(tag("透過群組間接使用"));
       else if (!d.in_context) tags.appendChild(tag("僅為關係端點"));
       panel.appendChild(tags);
       if (ele.parent().length) panel.appendChild(el("p", "所屬群組：" + ele.parent().data("label"), "muted"));
-      if (d.description) panel.appendChild(el("p", d.description, "desc"));
+      panel.appendChild(el("div", "說明", "sect"));
+      panel.appendChild(el("p", d.description || "索引沒有為這個項目留下說明文字。", d.description ? "desc" : "muted"));
       panel.appendChild(action(focusRoot ? "加入聚焦" : "只看它和鄰居", function () { focusOn(ele, !!focusRoot); }, true));
+      panel.appendChild(action("找到另一個項目的路徑", function () { startPath(ele); }));
       panel.appendChild(el("div", "本次檢索到的出處", "sect"));
       if (d.pages && d.pages.length) {
         d.pages.forEach(function (page) {
@@ -1293,7 +1352,7 @@ __SCRIPTS__
           var other = edge.source().id() === ele.id() ? edge.target() : edge.source();
           var b = el("button", null, "rel"); b.type = "button";
           b.appendChild(document.createTextNode(other.data("label")));
-          if (edge.data("label")) b.appendChild(el("small", edge.data("label")));
+          if (edge.data("description")) b.appendChild(el("small", edge.data("description")));
           b.addEventListener("click", function () { pick(other); });
           rel.appendChild(b);
         });
@@ -1304,7 +1363,7 @@ __SCRIPTS__
       panel.appendChild(el("h3", d.source_label + " → " + d.target_label));
       var rtags = el("div", null, "chips");
       rtags.appendChild(tag("權重 " + d.weight));
-      if (d.cited) rtags.appendChild(tag("答案直接引用", "hot"));
+      if (d.cited) rtags.appendChild(tag("答案直接引用 Relationships (" + d.hrid + ")", "hot"));
       else if (d.related) rtags.appendChild(tag("出處被答案引用", "warm"));
       panel.appendChild(rtags);
       panel.appendChild(el("p", d.description, "desc"));
@@ -1316,7 +1375,8 @@ __SCRIPTS__
       ctags.appendChild(tag("群組 " + d.community));
       ctags.appendChild(tag("層級 " + d.level));
       if (d.stage) ctags.appendChild(tag(d.stage));
-      if (d.cited) ctags.appendChild(tag("答案直接引用", "hot"));
+      if (d.rank) ctags.appendChild(tag("重要度 rank " + d.rank));
+      if (d.cited) ctags.appendChild(tag("答案直接引用 Reports (" + d.community + ")", "hot"));
       else if (d.related) ctags.appendChild(tag("含有答案引用的內容", "warm"));
       panel.appendChild(ctags);
       if (d.kind === "region") panel.appendChild(el("p", "本圖中的成員：" + (d.member_count || 0), "muted"));
@@ -1349,7 +1409,7 @@ __SCRIPTS__
   // While focused, clicking any dimmed item adds it (and its neighbours) instead of having to clear first.
   function focusOn(eles, additive) {
     focusRoot = (additive && focusRoot) ? focusRoot.union(eles) : eles;
-    cy.elements().removeClass("dim faded");
+    cy.elements().removeClass("dim faded onpath");
     var set = neighborhood(focusRoot, parseInt(depthSel.value, 10) || 1);
     cy.elements().not(set).addClass("dim");
     unfocusBtn.hidden = false;
@@ -1359,7 +1419,7 @@ __SCRIPTS__
   }
   function unfocus() {
     focusRoot = null; unfocusBtn.hidden = true;
-    cy.elements().removeClass("dim faded");
+    cy.elements().removeClass("dim faded onpath"); setMode("");
     fit(); drawMinimap();
   }
   unfocusBtn.addEventListener("click", unfocus);
@@ -1399,8 +1459,61 @@ __SCRIPTS__
     if (!reduceMotion && pos) ripple(pos);
   });
   // Tapping an item glides the view to it (zooming in a little when the map is far out).
+  // ---------- 路徑：找兩個項目之間怎麼連起來 ----------
+  var pathFrom = null, modebar = document.getElementById("modebar");
+  function setMode(text) { modebar.textContent = text; modebar.style.display = text ? "block" : "none"; if (!text) pathFrom = null; }
+  function startPath(node) { pathFrom = node; setMode("路徑模式：請點另一個項目（Esc 取消）"); }
+  function showPath(a, b) {
+    var res = cy.elements().not(".hidden").aStar({root: a, goal: b, directed: false});
+    setMode("");
+    if (!res.found) { begin("路徑"); panel.appendChild(el("h3", a.data("label") + " ↔ " + b.data("label"))); panel.appendChild(el("p", "這兩個項目在目前的圖裡沒有連線，可能屬於不同的主題群組。", "muted")); return; }
+    var path = res.path;
+    focusRoot = path.nodes(); unfocusBtn.hidden = false; unfocusBtn.textContent = "清除聚焦（路徑）";
+    cy.elements().removeClass("dim faded onpath");
+    cy.elements().not(path.union(path.nodes().ancestors())).addClass("dim");
+    path.addClass("onpath");
+    cy.animate({fit: {eles: path.nodes(), padding: 170}, duration: reduceMotion ? 0 : 400, easing: "ease-in-out-cubic"});
+    userMoved = true;
+    begin("路徑");
+    panel.appendChild(el("h3", a.data("label") + " ↔ " + b.data("label")));
+    var hops = path.nodes().length - 1;
+    var chips = el("div", null, "chips"); chips.appendChild(tag("相隔 " + hops + " 步")); panel.appendChild(chips);
+    path.nodes().forEach(function (n, i) {
+      var row = el("div", null, "step"); row.appendChild(el("b", String(i + 1)));
+      var btn = el("button", n.data("label"), "rel"); btn.type = "button"; btn.addEventListener("click", function () { pick(n); });
+      row.appendChild(btn); panel.appendChild(row);
+      var next = path.nodes()[i + 1];
+      if (next) {
+        var e = n.edgesWith(next)[0];
+        if (e && e.data("description")) panel.appendChild(el("p", "↓ " + e.data("description"), "muted"));
+      }
+    });
+  }
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape" && pathFrom) setMode(""); });
+
+  // ---------- 依類型排列 ----------
+  var byTypeBtn = document.getElementById("by-type"), byType = false;
+  byTypeBtn.hidden = !isEntity;
+  byTypeBtn.addEventListener("click", function () {
+    byType = !byType; byTypeBtn.classList.toggle("on", byType); byTypeBtn.textContent = byType ? "還原排列" : "依類型排列";
+    if (focusRoot) unfocus();
+    if (!byType) { cy.nodes(":parent").removeClass("flat"); layout(cy.elements(), function () { userMoved = false; fit(); drawMinimap(); }); return; }
+    cy.nodes(":parent").addClass("flat");
+    var groups = {};
+    cy.nodes(".entity").not(".hidden").forEach(function (n) { (groups[n.data("type")] = groups[n.data("type")] || []).push(n); });
+    var x = 0, perCol = 9, gapX = 210, gapY = 78;
+    Object.keys(groups).forEach(function (type) {
+      var list = groups[type].sort(function (p, q) { return q.data("degree") - p.data("degree"); });
+      var cols = Math.ceil(list.length / perCol);
+      list.forEach(function (n, i) { n.position({x: x + Math.floor(i / perCol) * gapX, y: (i % perCol) * gapY}); });
+      x += cols * gapX + 90;
+    });
+    updateBounds(); userMoved = false; fit(); drawMinimap();
+  });
+
   cy.on("tap", "node", function (event) {
     var node = event.target;
+    if (pathFrom && !node.isParent() && node !== pathFrom) { showPath(pathFrom, node); return; }
     if (foldedNodes[node.id()] && foldedNodes[node.id()].length) { expand(node); return; }  // a folded dot opens on click
     if (focusRoot) { if (node.hasClass("dim")) focusOn(node, true); return; }  // add to the focus instead of clearing it
     userMoved = true;
