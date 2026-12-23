@@ -780,6 +780,8 @@ button{font-family:inherit}
 #panel .sect{margin:18px 0 6px;font-size:11px;letter-spacing:.08em;font-weight:600;color:var(--muted);text-transform:uppercase}
 #panel .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
 #panel .tag{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:#c7d1e3;font-size:12px}
+#panel .tag.link{cursor:pointer;border-color:var(--accent);color:#bcd3ff}
+#panel .tag.link:hover{background:rgba(76,141,255,.2)}
 #panel .tag.hot{border-color:rgba(255,107,107,.55);color:#ffb4b4}
 #panel .tag.warm{border-color:rgba(245,196,81,.55);color:#f8dc8e}
 #panel .tag i{width:8px;height:8px;border-radius:50%;display:inline-block}
@@ -797,12 +799,18 @@ button{font-family:inherit}
 #panel .howto li::before{content:"";position:absolute;left:2px;top:.85em;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 #panel .rel{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:100%;margin:0;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:inherit;text-align:left;cursor:pointer;font-size:13px}
 #panel .rel:hover{background:rgba(255,255,255,.06)}
+#panel .rel{flex-direction:row;align-items:center;justify-content:space-between;border:1px solid var(--line);margin-bottom:4px}
+#panel .rel .go{color:var(--accent);font-size:12px;opacity:.7}
+#panel .rel:hover{border-color:var(--accent)}
+#panel .rel:hover .go{opacity:1}
 #panel .rel small{color:var(--muted);font-size:12px}
 #panel .src{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
 #panel button.act{display:inline-block;margin:6px 8px 6px 0;padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--text);cursor:pointer;font-size:12.5px}
 #panel button.act:hover{background:rgba(255,255,255,.07)}
 #panel button.act.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 #panel button.act.primary:hover{background:#6aa0ff}
+#panel button.act.evidence{background:var(--coral);border-color:var(--coral);color:#fff;font-weight:600;box-shadow:0 0 0 3px rgba(255,107,107,.18)}
+#panel button.act.evidence:hover{background:#ff8585}
 #panel button.act.small{margin:0;padding:2px 9px;font-size:12px;white-space:nowrap}
 #minimap{z-index:10;position:absolute;left:14px;top:14px;width:168px;height:112px;background:rgba(11,17,27,.82);border:1px solid var(--line);border-radius:10px;cursor:crosshair;opacity:0;pointer-events:none;transition:opacity .25s}
 #minimap.show{opacity:1;pointer-events:auto}
@@ -817,7 +825,8 @@ button{font-family:inherit}
 #zoomhud{z-index:10;position:absolute;right:334px;bottom:14px;display:flex;align-items:center;gap:2px;padding:3px;background:rgba(11,17,27,.88);border:1px solid var(--line);border-radius:12px}
 #zoomhud button{height:30px;min-width:30px;padding:0 9px;border:0;border-radius:9px;background:transparent;color:var(--text);cursor:pointer;font-size:15px}
 #zoomhud button:hover{background:rgba(255,255,255,.09)}
-#zoomhud #fit{font-size:12.5px}
+#zoomhud #fit,#zoomhud #box-zoom{font-size:12.5px}
+#zoomhud #box-zoom.on{background:var(--accent);color:#fff}
 #zoom-pct{min-width:54px;text-align:center;font-size:12.5px;font-variant-numeric:tabular-nums;color:#c7d1e3}
 @keyframes pulse{0%{transform:scale(1);color:#fff}40%{transform:scale(1.18);color:var(--accent)}100%{transform:scale(1)}}
 #zoom-pct.pulse{animation:pulse .35s ease-out}
@@ -833,7 +842,6 @@ __SCRIPTS__
   <input type="search" id="search" list="labels" placeholder="搜尋項目或群組，按 Enter 定位">
   <datalist id="labels"></datalist>
   <label class="sw" title="只留下和答案有關的項目"><input type="checkbox" id="only-related"><span>只看答案相關</span></label>
-  <label class="sw" title="關閉後圖不會再輕輕飄動"><input type="checkbox" id="drift-toggle" checked><span>飄動</span></label>
   <span class="spacer"></span>
   <span id="stats"></span>
   <label title="聚焦時，除了選到的項目，還顯示幾層鄰居">聚焦範圍
@@ -845,8 +853,8 @@ __SCRIPTS__
   <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看答案相關」影響）">PNG</button>
 </div>
 <div id="hint">
-  <span><b>拖曳空白處</b> 框選放大</span>
-  <span><b>空白鍵＋拖曳</b> 或 <b>右鍵拖曳</b> 平移</span>
+  <span><b>拖曳空白處</b> 平移</span>
+  <span><b>框選放大</b> 按鈕後拖出方框</span>
   <span><b>滾輪</b> 縮放</span>
   <span><b>點項目</b> 看詳情；聚焦後再點別的項目就會加進來</span>
   <span><b>Esc</b> 清除聚焦</span>
@@ -860,6 +868,7 @@ __SCRIPTS__
     <button id="zoom-out" type="button" title="縮小">－</button>
     <span id="zoom-pct">100%</span>
     <button id="zoom-in" type="button" title="放大">＋</button>
+    <button id="box-zoom" type="button" title="按一下後，在圖上拖出方框放大那一塊">框選放大</button>
     <button id="fit" type="button" title="回到全圖">全圖</button>
   </div>
 </div>
@@ -1083,7 +1092,8 @@ __SCRIPTS__
     GEO: ["地點", "文件中提到的地點。"],
     EVENT: ["事件", "文件中提到的事件。"]
   };
-  function typeName(type) { var info = TYPE_INFO[String(type).toUpperCase()]; return info ? info[0] : type; }
+  function typeName(type) { return String(type); }
+  function typeZh(type) { var info = TYPE_INFO[String(type).toUpperCase()]; return info ? info[0] : ""; }
   var STATUS_INFO = {
     cited: {name: "答案直接引用", color: "#ff6b6b", ring: true,
       text: "答案文字裡直接標出了這一項，是模型明確拿來回答的依據。", pick: ".cited"},
@@ -1121,7 +1131,7 @@ __SCRIPTS__
       var row1 = document.createElement("div"); row1.className = "grp";
       row1.appendChild(t1); legend.appendChild(row1);
       types.forEach(function (item) {
-        var b = chip(row1, "type:" + item.label, typeName(item.label), function (dot) {
+        var b = chip(row1, "type:" + item.label, item.label, function (dot) {
           dot.style.background = item.color; dot.style.boxShadow = "0 0 6px " + item.color + "88";
         });
         b.addEventListener("click", function () { showTypeInfo(item.label, item.color); });
@@ -1153,8 +1163,8 @@ __SCRIPTS__
     if (color) { var dot = el("i"); dot.style.background = color; t.appendChild(dot); }
     t.appendChild(document.createTextNode(text)); return t;
   }
-  function action(text, handler, primary, small) {
-    var b = el("button", text, "act" + (primary ? " primary" : "") + (small ? " small" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
+  function action(text, handler, primary, small, danger) {
+    var b = el("button", text, "act" + (primary ? " primary" : "") + (small ? " small" : "") + (danger ? " evidence" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
   }
   function evidenceId(label) { var m = /^(E\d+)\s/.exec(label); return m ? m[1] : ""; }
   function begin(eyebrow) {
@@ -1196,16 +1206,17 @@ __SCRIPTS__
     var info = TYPE_INFO[String(type).toUpperCase()];
     panel.appendChild(el("h3", typeName(type)));
     var chips = el("div", null, "chips");
-    chips.appendChild(tag(String(type), "", color));
+    if (typeZh(type)) chips.appendChild(tag("中文：" + typeZh(type), "", color));
     var members = cy.nodes(".entity").filter(function (n) { return n.data("type") === type; });
     chips.appendChild(tag("本圖 " + members.length + " 個"));
     panel.appendChild(chips);
     panel.appendChild(el("p", info ? info[1] : "索引自動歸類為「" + type + "」的項目。", "desc"));
+    panel.appendChild(el("p", "下面的例子可以點，會飛到那個項目並顯示詳情。", "muted"));
     if (members.length) {
-      panel.appendChild(el("div", "例子（連線最多的）", "sect"));
+      panel.appendChild(el("div", "例子（連線最多的，點一下前往）", "sect"));
       var list = el("ul");
       members.sort(function (a, b) { return b.data("degree") - a.data("degree"); }).slice(0, 5).forEach(function (n) {
-        var b = el("button", null, "rel"); b.type = "button"; b.appendChild(document.createTextNode(n.data("label")));
+        var b = el("button", null, "rel"); b.type = "button"; b.appendChild(document.createTextNode(n.data("label"))); b.appendChild(el("span", "前往 →", "go"));
         b.addEventListener("click", function () { pick(n); });
         list.appendChild(b);
       });
@@ -1245,10 +1256,12 @@ __SCRIPTS__
     var d = ele.data();
     setActiveChip(null);
     if (d.kind === "entity") {
-      begin("項目 · " + typeName(d.type));
+      begin("項目 · " + typeName(d.type) + (typeZh(d.type) ? "（" + typeZh(d.type) + "）" : ""));
       panel.appendChild(el("h3", d.label));
       var tags = el("div", null, "chips");
-      tags.appendChild(tag(typeName(d.type), "", d.color));
+      var typeTag = tag(typeName(d.type) + " ↩", "link", d.color);
+      typeTag.title = "回到這個類型的說明"; typeTag.addEventListener("click", function () { showTypeInfo(d.type, d.color); });
+      tags.appendChild(typeTag);
       tags.appendChild(tag("連線 " + d.degree));
       if (d.cited) tags.appendChild(tag("答案直接引用", "hot"));
       else if (d.related) tags.appendChild(tag("出處被答案引用", "warm"));
@@ -1264,7 +1277,7 @@ __SCRIPTS__
           var row = el("div", null, "src"), id = evidenceId(page);
           row.appendChild(el("span", page));
           if (id && window.parent !== window) {
-            row.appendChild(action("查看原文", function () { window.parent.postMessage({type: "graph-evidence", evidenceId: id}, "*"); }, false, true));
+            row.appendChild(action("查看原文 ↗", function () { window.parent.postMessage({type: "graph-evidence", evidenceId: id}, "*"); }, false, true, true));
           }
           panel.appendChild(row);
         });
@@ -1351,7 +1364,7 @@ __SCRIPTS__
   }
   unfocusBtn.addEventListener("click", unfocus);
   depthSel.addEventListener("change", function () { if (focusRoot) focusOn(focusRoot); });
-  window.addEventListener("keydown", function (event) { if (event.key === "Escape" && focusRoot) unfocus(); });
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape") { if (boxMode) setBoxMode(false); if (focusRoot) unfocus(); } });
 
   var tip = document.getElementById("tip");
   cy.on("mouseover", "node, edge", function (event) {
@@ -1418,7 +1431,6 @@ __SCRIPTS__
   cy.on("free", "node", function () { dragLast = null; });
   // A slow, small drift of every free item so the map feels alive; paused while dragging, focused or hidden.
   var driftOn = true;
-  document.getElementById("drift-toggle").addEventListener("change", function (e) { driftOn = e.target.checked; });
   var driftNodes = null, driftStart = performance.now(), lastDrift = 0, dragging2 = false;
   cy.on("grab", function () { dragging2 = true; }); cy.on("free", function () { dragging2 = false; });
   function drift(now) {
@@ -1440,18 +1452,20 @@ __SCRIPTS__
   requestAnimationFrame(drift);
 
   // ---------- 滑鼠操作：空白處拖曳＝框選放大；空白鍵或右鍵拖曳＝平移；滾輪平滑縮放 ----------
-  cy.userPanningEnabled(false); cy.userZoomingEnabled(false); cy.boxSelectionEnabled(false);
+  cy.userPanningEnabled(true); cy.userZoomingEnabled(false); cy.boxSelectionEnabled(false);
+  var boxMode = false, boxBtn = document.getElementById("box-zoom");
+  function setBoxMode(on) { boxMode = on; boxBtn.classList.toggle("on", on); cy.userPanningEnabled(!on); cyBox.style.cursor = on ? "crosshair" : ""; }
+  boxBtn.addEventListener("click", function () { setBoxMode(!boxMode); });
   // Touch screens have no right button or space bar: give them Cytoscape's own pan and pinch.
-  window.addEventListener("touchstart", function () { cy.userPanningEnabled(true); cy.userZoomingEnabled(true); }, {once: true, passive: true});
+  window.addEventListener("touchstart", function () { cy.userZoomingEnabled(true); }, {once: true, passive: true});
   var spaceDown = false, panning = null, boxEl = null, boxStart = null;
   function setCursor() { cyBox.style.cursor = panning ? "grabbing" : (spaceDown ? "grab" : ""); }
   window.addEventListener("keydown", function (event) {
     if (event.code === "Space" && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(event.target.tagName)) { spaceDown = true; setCursor(); event.preventDefault(); }
   });
   window.addEventListener("keyup", function (event) { if (event.code === "Space") { spaceDown = false; setCursor(); } });
-  cy.on("mouseover", function (event) { if (event.target === cy) cyBox.style.cursor = spaceDown ? "grab" : "crosshair"; else cyBox.style.cursor = "pointer"; });
-  cy.on("mouseout", function (event) { if (event.target !== cy) cyBox.style.cursor = spaceDown ? "grab" : "crosshair"; });
-  cyBox.style.cursor = "crosshair";
+  cy.on("mouseover", "node, edge", function () { cyBox.style.cursor = "pointer"; });
+  cy.on("mouseout", "node, edge", function () { cyBox.style.cursor = boxMode ? "crosshair" : ""; });
 
   cyBox.addEventListener("contextmenu", function (event) { event.preventDefault(); });
   cyBox.addEventListener("mousedown", function (event) {
@@ -1476,7 +1490,7 @@ __SCRIPTS__
   }
   cy.on("mousedown", function (event) {
     var oe = event.originalEvent;
-    if (event.target !== cy || !oe || oe.button !== 0 || spaceDown) return;
+    if (!boxMode || event.target !== cy || !oe || oe.button !== 0 || spaceDown) return;
     var r = cyBox.getBoundingClientRect();
     boxStart = {x: oe.clientX - r.left, y: oe.clientY - r.top};
     boxEl = document.createElement("div"); boxEl.className = "selbox";
@@ -1487,6 +1501,7 @@ __SCRIPTS__
     if (!boxStart) return;
     var b = boxRect(event); boxStart = null; boxEl.remove(); boxEl = null;
     if (b.w < 14 || b.h < 14) return;  // a plain click, not a box
+    setBoxMode(false);
     var z = cy.zoom(), p = cy.pan();
     var target = Math.min(cy.maxZoom(), z * Math.min(cy.width() / b.w, cy.height() / b.h) * 0.92);
     var mx = (b.x + b.w / 2 - p.x) / z, my = (b.y + b.h / 2 - p.y) / z;
