@@ -36,9 +36,9 @@ SUMMARY_LIMIT = 800
 EDGE_LABEL_LIMIT = 40
 GRAPH_HEIGHT_PX = 680
 
-TYPE_COLORS = (
-    "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777",
-    "#0891b2", "#65a30d", "#dc2626", "#4f46e5", "#0d9488",
+TYPE_COLORS = (  # neon tones: the page is dark
+    "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#f472b6",
+    "#22d3ee", "#a3e635", "#fb7185", "#818cf8", "#2dd4bf",
 )
 OTHER_TYPE_COLOR = "#64748b"
 REGION_COLORS = (
@@ -733,7 +733,7 @@ def query_graph_iframe(graph: Mapping[str, Any] | None) -> str:
     page = html.escape(render_query_graph_page(graph), quote=True)
     return (
         f'<iframe title="知識圖譜脈絡" srcdoc="{page}" allowfullscreen '
-        f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc">'
+        f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #1e293b;border-radius:12px;background:#0d1224">'
         "</iframe>"
     )
 
@@ -749,41 +749,44 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;color:#1f2937;background:#f8fafc}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;color:#cbd5e1;background:#05060f}
 body{display:flex;flex-direction:column}
-#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid #e5e7eb;background:#fff;font-size:13px}
-#bar input[type=search]{width:220px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px}
-#bar button{padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:13px}
-#bar button:hover{background:#f1f5f9}
-#stats{color:#64748b;margin-left:auto}
-#wrap{position:relative;flex:1 1 auto;min-height:0}
-#cy{position:absolute;inset:0 300px 0 0}
-#panel{position:absolute;top:0;right:0;bottom:0;width:300px;overflow:auto;padding:12px 14px;border-left:1px solid #e5e7eb;background:#fff;font-size:13px;line-height:1.55}
-#panel h3{margin:0 0 4px;font-size:15px}
-#panel .tag{display:inline-block;margin:2px 4px 2px 0;padding:1px 7px;border-radius:999px;background:#f1f5f9;font-size:12px}
-#panel .tag.hot{background:#fee2e2;color:#991b1b}
-#panel .tag.warm{background:#fef3c7;color:#92400e}
-#panel .muted{color:#64748b}
+#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.2);background:rgba(8,10,30,.96);font-size:13px}
+#bar input[type=search]{width:220px;padding:4px 8px;border:1px solid rgba(148,163,184,.35);border-radius:6px;background:rgba(15,23,60,.7);color:#e2e8f0;font-size:13px}
+#bar input[type=search]::placeholder{color:#64748b}
+#bar button,#bar select{padding:4px 10px;border:1px solid rgba(148,163,184,.35);border-radius:6px;background:rgba(15,23,60,.7);color:#e2e8f0;cursor:pointer;font-size:13px}
+#bar button:hover{background:rgba(56,189,248,.18);border-color:#38bdf8}
+#bar button.on{background:rgba(56,189,248,.28);border-color:#38bdf8;color:#fff;box-shadow:0 0 10px rgba(56,189,248,.5)}
+#bar button:disabled,#bar select:disabled{opacity:.4;cursor:default}
+#bar .sep{width:1px;height:20px;background:rgba(148,163,184,.25)}
+#stats{color:#94a3b8;margin-left:auto}
+#hint{padding:5px 12px;border-bottom:1px solid rgba(148,163,184,.15);background:rgba(15,23,60,.75);color:#94a3b8;font-size:12px}
+#wrap{position:relative;flex:1 1 auto;min-height:0;background:#0d1224}
+#cy{position:absolute;inset:0 300px 0 0;z-index:1}
+#panel{z-index:5;position:absolute;top:0;right:0;bottom:0;width:300px;overflow:auto;padding:12px 14px;border-left:1px solid rgba(148,163,184,.22);background:rgba(10,14,40,.9);color:#cbd5e1;font-size:13px;line-height:1.55;backdrop-filter:blur(6px)}
+#panel h3{margin:0 0 4px;font-size:15px;color:#f1f5f9}
+#panel .tag{display:inline-block;margin:2px 4px 2px 0;padding:1px 7px;border-radius:999px;background:rgba(148,163,184,.16);color:#cbd5e1;font-size:12px}
+#panel .tag.hot{background:rgba(251,113,133,.2);color:#fda4af}
+#panel .tag.warm{background:rgba(251,191,36,.18);color:#fcd34d}
+#panel .muted{color:#94a3b8}
 #panel ul{margin:4px 0;padding-left:18px}
 #panel .desc{white-space:pre-wrap}
-#minimap{z-index:10;position:absolute;right:312px;bottom:12px;width:180px;height:120px;background:rgba(255,255,255,.92);border:1px solid #cbd5e1;border-radius:8px;cursor:crosshair}
-#legend{z-index:10;position:absolute;left:12px;bottom:12px;max-width:50%;display:flex;flex-wrap:wrap;gap:4px 10px;padding:6px 10px;background:rgba(255,255,255,.9);border:1px solid #e5e7eb;border-radius:8px;font-size:12px}
+#panel .note{margin:0 0 10px;padding:6px 10px;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.4);border-radius:8px;color:#fcd34d}
+#panel button.act{display:block;margin:8px 0;padding:4px 10px;border:1px solid rgba(148,163,184,.4);border-radius:6px;background:rgba(15,23,60,.8);color:#e2e8f0;cursor:pointer;font-size:12px}
+#panel button.act:hover{background:rgba(56,189,248,.2);border-color:#38bdf8}
+#panel button.act.primary{background:linear-gradient(135deg,#0ea5e9,#6366f1);border-color:#38bdf8;color:#fff;box-shadow:0 0 12px rgba(56,189,248,.4)}
+#minimap{z-index:10;position:absolute;left:12px;top:12px;width:180px;height:120px;background:rgba(8,10,30,.8);border:1px solid rgba(148,163,184,.3);border-radius:8px;cursor:crosshair}
+#legend{z-index:10;position:absolute;left:12px;bottom:12px;max-width:50%;display:flex;flex-wrap:wrap;gap:4px 10px;padding:6px 10px;background:rgba(8,10,30,.78);border:1px solid rgba(148,163,184,.25);border-radius:8px;font-size:12px;color:#cbd5e1}
 #legend span{display:inline-flex;align-items:center;gap:4px}
 #legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
-#error{display:none;padding:24px;color:#991b1b}
-#bar select{padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:13px}
-#bar button:disabled,#bar select:disabled{opacity:.45;cursor:default}
-#bar .sep{width:1px;height:20px;background:#e2e8f0}
-#hint{padding:5px 12px;border-bottom:1px solid #e5e7eb;background:#f1f5f9;color:#475569;font-size:12px}
-#tip{position:absolute;z-index:20;display:none;max-width:320px;padding:4px 8px;border-radius:6px;background:rgba(15,23,42,.92);color:#fff;font-size:12px;line-height:1.4;pointer-events:none}
+#legend i.sq{border-radius:2px}
 #legend span.filter{cursor:pointer;user-select:none}
 #legend span.off{opacity:.35;text-decoration:line-through}
-#panel button.act{display:block;margin:8px 0;padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:12px}
-@keyframes ripple{from{transform:translate(-50%,-50%) scale(.2);opacity:.55}to{transform:translate(-50%,-50%) scale(1);opacity:0}}
-.ripple{position:absolute;z-index:15;width:90px;height:90px;border-radius:50%;border:3px solid #3b82f6;background:rgba(59,130,246,.18);pointer-events:none;animation:ripple .6s ease-out forwards}
-#panel button.act:hover{background:#f1f5f9}
-#panel button.act.primary{background:#2563eb;border-color:#2563eb;color:#fff}
-#panel .note{margin:0 0 10px;padding:6px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e}
+#tip{position:absolute;z-index:20;display:none;max-width:320px;padding:4px 8px;border-radius:6px;background:rgba(15,23,42,.95);border:1px solid rgba(56,189,248,.5);color:#fff;font-size:12px;line-height:1.4;pointer-events:none}
+#error{display:none;padding:24px;color:#fda4af}
+@keyframes ripple{from{transform:translate(-50%,-50%) scale(.2);opacity:.7}to{transform:translate(-50%,-50%) scale(1);opacity:0}}
+.ripple{position:absolute;z-index:15;width:90px;height:90px;border-radius:50%;border:2px solid #38bdf8;background:rgba(56,189,248,.15);box-shadow:0 0 18px rgba(56,189,248,.6);pointer-events:none;animation:ripple .6s ease-out forwards}
+.selbox{position:absolute;z-index:16;border:1.5px dashed #38bdf8;background:rgba(56,189,248,.12);pointer-events:none}
 </style>
 __SCRIPTS__
 </head><body>
@@ -792,6 +795,7 @@ __SCRIPTS__
   <input type="search" id="search" list="labels" placeholder="搜尋實體或社群，按 Enter 定位">
   <datalist id="labels"></datalist>
   <button id="fit" type="button">回到全圖</button>
+  <button id="box-zoom" type="button" title="拖曳拉出一個框，放大那一塊（按住 Shift 再拖曳也可以）">框選放大</button>
   <span class="sep"></span>
   <label title="點選項目後，只留下它和附近的項目">聚焦範圍
     <select id="depth"><option value="1">1 層鄰居</option><option value="2">2 層鄰居</option><option value="3">3 層鄰居</option></select>
@@ -803,7 +807,7 @@ __SCRIPTS__
   <button id="export-png" type="button" title="匯出目前顯示的圖（受「只看與回答相關」影響）">匯出 PNG</button>
   <span id="stats"></span>
 </div>
-<div id="hint">怎麼看：灰色是這次一起查到、但答案沒用到的；橘框是答案用到的內容；紅框是答案直接引用的。點項目看詳情，滑鼠移過去會亮出相鄰項目。</div>
+<div id="hint">怎麼看：大圓點是主題群組（點一下展開成員），小圓點是項目；橘框是答案用到的，紅框是答案直接引用的，暗淡的是查到但沒用到。拖曳框選可放大一塊，滑鼠移過去會亮出相鄰項目。</div>
 <div id="wrap">
   <div id="cy"></div>
   <div id="tip"></div>
@@ -832,40 +836,47 @@ __SCRIPTS__
         var c = n.data("foldedCount");
         return n.data("label") + (c ? "\n＋" + c + " 個成員" : "");
       }, "font-size": function (n) { return entityFont(); }, "min-zoomed-font-size": 6,
-      "color": "#1f2937", "text-outline-color": "#fff", "text-outline-width": 2, "text-wrap": "ellipsis", "text-max-width": 140}},
+      "color": "#e2e8f0", "text-outline-color": "#0d1224", "text-outline-width": 2.5, "text-wrap": "ellipsis", "text-max-width": 140}},
     {selector: "node.entity", style: {"width": "data(size)", "height": "data(size)", "background-color": "data(color)",
-      "text-valign": "bottom", "text-margin-y": 3, "border-width": 0, "text-max-width": 150}},
-    {selector: "node.entity.unrelated", style: {"opacity": 0.35}},
-    {selector: "node.entity.outside", style: {"background-opacity": 0.35, "border-width": 1, "border-style": "dashed", "border-color": "#64748b"}},
-    {selector: "node.entity.related", style: {"border-width": 2.5, "border-color": "#f59e0b"}},
-    {selector: "node.entity.cited", style: {"border-width": 4, "border-color": "#dc2626"}},
-    {selector: "node.report", style: {"shape": "round-rectangle", "width": "data(size)", "height": "data(size)",
-      "background-color": "#cbd5e1", "background-opacity": 0.8, "text-valign": "center", "text-wrap": "wrap",
-      "text-max-width": function (n) { return n.data("size") - 10; }, "font-size": function (n) { return reportFont(); },
-      "min-zoomed-font-size": 5, "border-width": 1.5, "border-color": "#94a3b8"}},
-    {selector: "node.report.related", style: {"background-color": "#fde68a", "border-width": 3, "border-color": "#f59e0b"}},
-    {selector: "node.report.primer", style: {"border-width": 3, "border-style": "double", "border-color": "#1e3a8a"}},
-    {selector: "node.report.cited", style: {"background-color": "#fecaca", "border-width": 4, "border-color": "#dc2626", "background-opacity": 0.95}},
-    {selector: "node.report.expandable", style: {"border-style": "dashed"}},
-    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "#94a3b8",
-      "background-opacity": 0.1, "border-width": 1.5, "border-style": "dashed", "border-color": "#94a3b8",
+      "text-valign": "bottom", "text-margin-y": 4, "border-width": 0, "text-max-width": 150,
+      "underlay-color": "data(color)", "underlay-opacity": 0.38, "underlay-padding": 7, "underlay-shape": "ellipse"}},
+    {selector: "node.entity.unrelated", style: {"opacity": 0.5, "underlay-opacity": 0.14}},
+    {selector: "node.entity.outside", style: {"background-opacity": 0.4, "border-width": 1, "border-style": "dashed", "border-color": "#94a3b8"}},
+    {selector: "node.entity.related", style: {"border-width": 2.5, "border-color": "#fbbf24", "underlay-opacity": 0.5}},
+    {selector: "node.entity.cited", style: {"border-width": 4, "border-color": "#fb7185", "underlay-color": "#fb7185", "underlay-opacity": 0.6, "underlay-padding": 10}},
+    {selector: "node.report", style: {"shape": "ellipse", "width": "data(size)", "height": "data(size)",
+      "background-color": "#1e293b", "background-opacity": 0.92, "text-valign": "center", "text-wrap": "wrap",
+      "text-max-width": function (n) { return Math.round(n.data("size") * 0.72); }, "font-size": function (n) { return reportFont(); },
+      "color": "#cbd5e1", "min-zoomed-font-size": 5, "border-width": 1.5, "border-color": "#64748b",
+      "underlay-color": "#64748b", "underlay-opacity": 0.18, "underlay-padding": 6, "underlay-shape": "ellipse"}},
+    {selector: "node.report.related", style: {"background-color": "#3b2a08", "border-width": 3, "border-color": "#fbbf24",
+      "underlay-color": "#fbbf24", "underlay-opacity": 0.35}},
+    {selector: "node.report.primer", style: {"border-width": 3, "border-style": "double", "border-color": "#60a5fa"}},
+    {selector: "node.report.cited", style: {"background-color": "#4c0f1f", "border-width": 4, "border-color": "#fb7185",
+      "underlay-color": "#fb7185", "underlay-opacity": 0.45}},
+    {selector: "node.report.expandable", style: {"border-style": "dashed", "border-color": "#38bdf8", "color": "#e0f2fe",
+      "underlay-color": "#38bdf8", "underlay-opacity": 0.3}},
+    {selector: "node.region, :parent", style: {"shape": "round-rectangle", "background-color": "#38bdf8",
+      "background-opacity": 0.05, "border-width": 1.5, "border-style": "dashed", "border-color": "#38bdf8", "border-opacity": 0.55,
       "text-valign": "top", "text-halign": "center", "text-wrap": "wrap", "font-size": function (n) { return regionFont(); },
-      "font-weight": 600, "min-zoomed-font-size": 5, "color": "#334155", "padding": 18, "text-max-width": 360}},
-    {selector: "node.region.related", style: {"border-style": "solid", "border-width": 2.5, "border-color": "#f59e0b", "background-color": "#fde68a", "background-opacity": 0.18}},
-    {selector: "node.region.cited", style: {"border-style": "solid", "border-width": 3, "background-color": "#fecaca", "background-opacity": 0.25}},
+      "font-weight": 600, "min-zoomed-font-size": 5, "color": "#bae6fd", "padding": 20, "text-max-width": 360,
+      "underlay-opacity": 0}},
+    {selector: "node.region.related", style: {"border-style": "solid", "border-width": 2.5, "border-color": "#fbbf24", "border-opacity": 0.9,
+      "background-color": "#fbbf24", "background-opacity": 0.08, "color": "#fde68a"}},
+    {selector: "node.region.cited", style: {"border-style": "solid", "border-width": 3, "border-color": "#fb7185", "border-opacity": 1,
+      "background-color": "#fb7185", "background-opacity": 0.1, "color": "#fecdd3"}},
     {selector: "node.region.empty", style: {"width": 120, "height": 50, "text-valign": "center", "font-size": 12}},
-    {selector: "node.report.cited, node.region.cited", style: {"border-color": "#dc2626", "border-width": 4, "border-style": "solid"}},
-    {selector: "edge", style: {"width": "data(width)", "line-color": "#cbd5e1", "curve-style": "bezier",
+    {selector: "edge", style: {"width": "data(width)", "line-color": "#94a3b8", "curve-style": "bezier", "opacity": 0.5,
       "label": "data(label)", "font-size": 6, "min-zoomed-font-size": 8, "text-rotation": "autorotate",
-      "color": "#475569", "text-background-color": "#fff", "text-background-opacity": 0.85, "text-background-padding": 1}},
-    {selector: "edge.unrelated", style: {"opacity": 0.45}},
-    {selector: "edge.related", style: {"line-color": "#f59e0b"}},
-    {selector: "edge.cited", style: {"line-color": "#dc2626"}},
+      "color": "#94a3b8", "text-background-color": "#0d1224", "text-background-opacity": 0.8, "text-background-padding": 1}},
+    {selector: "edge.unrelated", style: {"opacity": 0.3}},
+    {selector: "edge.related", style: {"line-color": "#fbbf24", "opacity": 0.9}},
+    {selector: "edge.cited", style: {"line-color": "#fb7185", "opacity": 1}},
     {selector: ".hidden", style: {"display": "none"}},
-    {selector: ".dim", style: {"opacity": 0.07, "events": "no"}},
+    {selector: ".dim", style: {"opacity": 0.06, "events": "no"}},
     {selector: ".faded", style: {"opacity": 0.12}},
-    {selector: ":selected", style: {"overlay-color": "#2563eb", "overlay-opacity": 0.18, "overlay-padding": 6}},
-    {selector: ".focus", style: {"overlay-color": "#2563eb", "overlay-opacity": 0.12, "overlay-padding": 4}}
+    {selector: ":selected", style: {"overlay-color": "#38bdf8", "overlay-opacity": 0.22, "overlay-padding": 8}},
+    {selector: ".focus", style: {"overlay-color": "#38bdf8", "overlay-opacity": 0.15, "overlay-padding": 4}}
   ];
 
   // Members of reports the answer did not use start folded: they are kept here until the report is clicked.
@@ -899,17 +910,65 @@ __SCRIPTS__
     var run = eles.layout({name: "fcose", quality: "default", animate: false, randomize: !keep,
       nodeRepulsion: isEntity ? 7000 : 4500, idealEdgeLength: 80, nestingFactor: 0.12, gravity: 0.3,
       packComponents: true, nodeDimensionsIncludeLabels: true, numIter: 2500, tile: true});
-    if (done) run.one("layoutstop", done);
+    run.one("layoutstop", function () { lockParents(); updateBounds(); if (done) done(); });
     run.run();
   }
+  // Groups are not dragged around by hand: their members would leave the view with them.
+  function lockParents() { cy.nodes().forEach(function (n) { n.grabbable(!n.isParent()); }); }
+
+  // Keep the map near the middle of the frame: the view centre may not leave the graph's own box,
+  // zooming out stops a little below "fit everything", and nodes cannot be dragged out of that box.
+  var worldBox = null, clamping = false;
+  function updateBounds() {
+    var bb = cy.elements().boundingBox({includeLabels: false});
+    var padX = Math.max(80, bb.w * 0.08), padY = Math.max(80, bb.h * 0.08);
+    worldBox = {x1: bb.x1 - padX, x2: bb.x2 + padX, y1: bb.y1 - padY, y2: bb.y2 + padY};
+    var fitZoom = Math.min(cy.width() / Math.max(1, worldBox.x2 - worldBox.x1), cy.height() / Math.max(1, worldBox.y2 - worldBox.y1));
+    cy.scratch("worldBox", worldBox);  // read by tests / debugging
+    cy.minZoom(Math.max(0.02, fitZoom * 0.8));
+    cy.maxZoom(3.5);
+  }
+  function clampView() {
+    if (clamping || !worldBox) return;
+    var z = cy.zoom(), p = cy.pan(), w = cy.width(), h = cy.height();
+    var cx = (w / 2 - p.x) / z, cyy = (h / 2 - p.y) / z;
+    var nx = Math.min(worldBox.x2, Math.max(worldBox.x1, cx)), ny = Math.min(worldBox.y2, Math.max(worldBox.y1, cyy));
+    // The graph has empty gaps, so being inside its box is not enough: some item must stay on screen.
+    // Pull the view back just far enough that the nearest item is within the frame (not at its very edge).
+    var near = null, best = Infinity;
+    cy.nodes().forEach(function (n) {
+      if (n.isParent() || n.hasClass("hidden")) return;
+      var q = n.position(), d = (q.x - nx) * (q.x - nx) + (q.y - ny) * (q.y - ny);
+      if (d < best) { best = d; near = q; }
+    });
+    if (near) {
+      var reach = Math.max(40, Math.min(w, h) / 2 - 70) / z, dist = Math.sqrt(best);
+      if (dist > reach) { nx = near.x - (near.x - nx) / dist * reach; ny = near.y - (near.y - ny) / dist * reach; }
+    }
+    if (nx !== cx || ny !== cyy) {
+      clamping = true;
+      cy.pan({x: w / 2 - nx * z, y: h / 2 - ny * z});
+      clamping = false;
+    }
+  }
+  function keepIn(node) {
+    if (!worldBox) return;
+    var pos = node.position();
+    var x = Math.min(worldBox.x2, Math.max(worldBox.x1, pos.x)), y = Math.min(worldBox.y2, Math.max(worldBox.y1, pos.y));
+    if (x !== pos.x || y !== pos.y) node.position({x: x, y: y});
+  }
+  cy.on("pan zoom", clampView);
+  lockParents();
   var MAX_FIT_ZOOM = 1.4;
   var userMoved = false;
   function fit(eles) {
     eles = eles || cy.elements(":visible");
     userMoved = false;
-    cy.fit(eles, 48);
+    updateBounds();
+    cy.fit(eles, 72);
     // A few nodes would otherwise fill the frame at maximum zoom.
     if (cy.zoom() > MAX_FIT_ZOOM) { cy.zoom(MAX_FIT_ZOOM); cy.center(eles); }
+    clampView();
   }
 
   // The frame may be laid out after the graph is drawn (hidden section, fullscreen): refit until the person moves it.
@@ -967,7 +1026,7 @@ __SCRIPTS__
     parts.push("社群報告 " + stats.reports + "（回答引用 " + stats.cited_reports + "，與回答相關 " + stats.related_reports + "）");
     if (stats.entities) parts.push("成員實體 " + stats.entities + "、關係 " + stats.relationships + "（透過報告間接使用）");
   }
-  if (stats.folded_entities) parts.push("另有 " + stats.folded_entities + " 個成員收合中（點灰色社群展開）");
+  if (stats.folded_entities) parts.push("另有 " + stats.folded_entities + " 個成員收合中（點虛線大圓點展開）");
   if (graph.truncated) parts.push("已截斷 " + graph.truncated + " 個");
   document.getElementById("stats").textContent = parts.join("｜");
 
@@ -975,7 +1034,8 @@ __SCRIPTS__
   var legend = document.getElementById("legend");
   function legendItem(color, text, ring, type) {
     var span = document.createElement("span"), dot = document.createElement("i");
-    dot.style.background = ring ? "#fff" : color;
+    dot.style.background = ring ? "transparent" : color;
+    if (!ring) dot.style.boxShadow = "0 0 6px " + color;
     if (ring) dot.style.border = "2.5px solid " + color;
     span.appendChild(dot); span.appendChild(document.createTextNode(text)); legend.appendChild(span);
     if (type != null) {
@@ -989,7 +1049,13 @@ __SCRIPTS__
     }
   }
   (graph.legend || []).forEach(function (item) { legendItem(item.color, item.label, false, item.label); });
-  legendItem("#cbd5e1", "灰色：查到但答案沒用到");
+  (function () {
+    var square = document.createElement("span"), mark = document.createElement("i");
+    mark.style.background = "#1e293b"; mark.style.border = "1.5px dashed #38bdf8";
+    square.appendChild(mark); square.appendChild(document.createTextNode("大圓點＝主題群組，點一下展開"));
+    legend.appendChild(square);
+  })();
+  legendItem("#64748b", "暗淡＝查到但答案沒用到");
   legendItem("#dc2626", "回答直接引用", true);
   if (isEntity) legendItem("#f59e0b", "出處段落被回答引用", true);
   else legendItem("#f59e0b", "含有回答引用段落中的實體", true);
@@ -1004,12 +1070,12 @@ __SCRIPTS__
     if (graph.message) panel.appendChild(el("p", graph.message, "note"));
     var intros = {
       entity: "大方框是主題群組（社群報告），圓點是零件、故障碼等項目，連線是它們之間的關係。紅框是答案直接引用的；橘框是答案引用的手冊段落有提到它；淡色的只是一起查到、答案沒用到。圓點越大代表和越多項目有關。",
-      global: "Global 只讀各主題群組的摘要。方塊越大代表這個群組越重要。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組；群組裡的圓點是這個主題的主要項目，模型是透過群組摘要間接用到它們。",
-      drift: "DRIFT 會先挑幾個和問題最像的主題群組（深藍雙線框）起手，再追問細節。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組。虛線的灰色群組裡還有成員，點一下群組再按「展開成員」即可查看。"
+      global: "Global 只讀各主題群組的摘要。圓點越大代表這個群組越重要。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組；群組裡的圓點是這個主題的主要項目，模型是透過群組摘要間接用到它們。",
+      drift: "DRIFT 會先挑幾個和問題最像的主題群組（深藍雙線框）起手，再追問細節。紅框是答案引用的群組，橘框是含有答案所引用段落中項目的群組。虛線的大圓點裡還有成員，直接點一下就會展開；展開後可在右側按「收合成員」收起來。"
     };
     panel.appendChild(el("h3", isEntity ? "這次回答用到的圖譜" : "這次回答用到的社群報告"));
     panel.appendChild(el("p", isEntity ? intros.entity : (intros[graph.method] || intros.global), "muted"));
-    panel.appendChild(el("p", "滾輪縮放、拖曳平移；點一個項目看詳情，再按「只看它和鄰居」可以聚焦；點下方圖例的類型可以隱藏或顯示。", "muted"));
+    panel.appendChild(el("p", "滾輪縮放、拖曳平移；點一個項目看詳情，再按「只看它和鄰居」可以聚焦；拖曳「框選放大」可以放大一塊；點下方圖例的類型可以隱藏或顯示。", "muted"));
   }
   function action(text, handler, primary) {
     var b = el("button", text, "act" + (primary ? " primary" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
@@ -1154,6 +1220,7 @@ __SCRIPTS__
   // Tapping an item glides the view to it (zooming in a little when the map is far out).
   cy.on("tap", "node", function (event) {
     var node = event.target;
+    if (foldedNodes[node.id()] && foldedNodes[node.id()].length) { expand(node); return; }  // a square opens on click
     if (focusRoot) return;
     userMoved = true;
     var zoom = Math.max(cy.zoom(), node.isParent() ? Math.min(cy.zoom() * 1.3, 1.1) : 1.1);
@@ -1172,10 +1239,12 @@ __SCRIPTS__
   cy.on("drag", "node", function (event) {
     var node = event.target;
     if (!dragLast || node.isParent()) return;
+    keepIn(node);
     var dx = node.position("x") - dragLast.x, dy = node.position("y") - dragLast.y;
     dragLast = {x: node.position("x"), y: node.position("y")};
     node.neighborhood().nodes().filter(function (n) { return !n.isParent() && !n.grabbed(); }).forEach(function (n) {
       n.position({x: n.position("x") + dx * 0.25, y: n.position("y") + dy * 0.25});
+      keepIn(n);
     });
   });
   cy.on("free", "node", function () { dragLast = null; });
@@ -1191,7 +1260,7 @@ __SCRIPTS__
       cy.nodes().forEach(function (n) {
         if (n.isParent() || n.grabbed()) return;
         var seed = n._drift || (n._drift = {a: Math.random() * 6.28, b: Math.random() * 6.28, dx: 0, dy: 0});
-        var nx = Math.sin(t * 0.6 + seed.a) * 2.2, ny = Math.cos(t * 0.5 + seed.b) * 2.2;
+        var nx = Math.sin(t * 0.55 + seed.a) * 4.5 + Math.sin(t * 1.3 + seed.b) * 1.2, ny = Math.cos(t * 0.45 + seed.b) * 4.5 + Math.cos(t * 1.1 + seed.a) * 1.2;
         var p = n.position();
         n.position({x: p.x + (nx - seed.dx), y: p.y + (ny - seed.dy)});
         seed.dx = nx; seed.dy = ny;
@@ -1199,6 +1268,43 @@ __SCRIPTS__
     });
   }
   requestAnimationFrame(drift);
+
+  // ---------- 框選放大 ----------
+  var boxMode = false, boxBtn = document.getElementById("box-zoom"), boxEl = null, boxStart = null;
+  function setBox(on) { boxMode = on; boxBtn.classList.toggle("on", on); cyBox.style.cursor = on ? "crosshair" : ""; }
+  boxBtn.addEventListener("click", function () { setBox(!boxMode); });
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape" && boxMode) setBox(false); });
+  function boxRect(event) {
+    var r = cyBox.getBoundingClientRect(), x = event.clientX - r.left, y = event.clientY - r.top;
+    var x1 = Math.max(0, Math.min(boxStart.x, x)), y1 = Math.max(0, Math.min(boxStart.y, y));
+    return {x: x1, y: y1, w: Math.min(r.width, Math.max(boxStart.x, x)) - x1, h: Math.min(r.height, Math.max(boxStart.y, y)) - y1};
+  }
+  function drawBox(event) {
+    var b = boxRect(event);
+    boxEl.style.left = b.x + "px"; boxEl.style.top = b.y + "px"; boxEl.style.width = b.w + "px"; boxEl.style.height = b.h + "px";
+  }
+  // Capture phase: the drag belongs to the box, so Cytoscape must not also pan or grab.
+  cyBox.addEventListener("mousedown", function (event) {
+    if (event.button !== 0 || !(boxMode || event.shiftKey)) return;
+    event.stopPropagation(); event.preventDefault();
+    var r = cyBox.getBoundingClientRect();
+    boxStart = {x: event.clientX - r.left, y: event.clientY - r.top};
+    boxEl = document.createElement("div"); boxEl.className = "selbox";
+    cyBox.parentNode.appendChild(boxEl); drawBox(event);
+  }, true);
+  window.addEventListener("mousemove", function (event) { if (boxStart) drawBox(event); });
+  window.addEventListener("mouseup", function (event) {
+    if (!boxStart) return;
+    var b = boxRect(event); boxStart = null; boxEl.remove(); boxEl = null;
+    setBox(false);
+    if (b.w < 14 || b.h < 14) return;
+    var z = cy.zoom(), p = cy.pan();
+    var target = Math.min(cy.maxZoom(), z * Math.min(cy.width() / b.w, cy.height() / b.h) * 0.92);
+    var mx = (b.x + b.w / 2 - p.x) / z, my = (b.y + b.h / 2 - p.y) / z;
+    userMoved = true;
+    cy.animate({zoom: target, pan: {x: cy.width() / 2 - mx * target, y: cy.height() / 2 - my * target}},
+      {duration: reduceMotion ? 0 : 500, easing: "ease-in-out-cubic"});
+  });
 
   // ---------- 展開／收合社群成員 ----------
   function flushEdges() {
@@ -1338,19 +1444,19 @@ __SCRIPTS__
       box.x1 = Math.min(box.x1, l[0] - half); box.x2 = Math.max(box.x2, l[0] + half);
       box.y1 = Math.min(box.y1, l[1] - l[2]); box.y2 = Math.max(box.y2, l[1] + l[2] / 3);
       out.push('<text x="' + num(l[0]) + '" y="' + num(l[1]) + '" font-size="' + l[2] + '" font-weight="' + l[4] +
-        '" text-anchor="middle" fill="#1f2937" stroke="#fff" stroke-width="3" paint-order="stroke">' + xml(l[3]) + '</text>');
+        '" text-anchor="middle" fill="#e2e8f0" stroke="#0d1224" stroke-width="3" paint-order="stroke">' + xml(l[3]) + '</text>');
     });
     var w = box.x2 - box.x1 + 2 * pad, h = box.y2 - box.y1 + 2 * pad;
     var svg = '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<svg xmlns="http://www.w3.org/2000/svg" width="' + num(w) + '" height="' + num(h) + '" viewBox="' +
       num(box.x1 - pad) + ' ' + num(box.y1 - pad) + ' ' + num(w) + ' ' + num(h) + '" font-family="system-ui, \'Noto Sans TC\', sans-serif">\n' +
-      '<rect x="' + num(box.x1 - pad) + '" y="' + num(box.y1 - pad) + '" width="' + num(w) + '" height="' + num(h) + '" fill="#ffffff"/>\n' +
+      '<rect x="' + num(box.x1 - pad) + '" y="' + num(box.y1 - pad) + '" width="' + num(w) + '" height="' + num(h) + '" fill="#0d1224"/>\n' +
       out.join("\n") + "\n</svg>\n";
     download(new Blob([svg], {type: "image/svg+xml"}), "svg");
   }
   function exportPng() {
     // The whole graph at twice the model scale, so entity and relationship labels are drawn too.
-    download(cy.png({full: true, scale: 2, bg: "#ffffff", output: "blob", maxWidth: 8000, maxHeight: 8000}), "png");
+    download(cy.png({full: true, scale: 2, bg: "#0d1224", output: "blob", maxWidth: 8000, maxHeight: 8000}), "png");
   }
   document.getElementById("export-svg").addEventListener("click", exportSvg);
   document.getElementById("export-png").addEventListener("click", exportPng);
@@ -1382,7 +1488,7 @@ __SCRIPTS__
     });
     ctx.globalAlpha = 1;
     var ext = cy.extent();
-    ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 2;
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
     ctx.strokeRect(ox + ext.x1 * scale, oy + ext.y1 * scale, ext.w * scale, ext.h * scale);
   }
   function scheduleMinimap() { if (!pending) { pending = true; requestAnimationFrame(drawMinimap); } }
