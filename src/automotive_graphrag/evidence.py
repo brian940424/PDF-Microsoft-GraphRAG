@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,7 +125,7 @@ def readable_evidence_body(body: str) -> str:
     """
     lines = body.splitlines()
     if sum(1 for line in lines if _TOC_ENTRY.match(line.strip())) >= 3:
-        return _table_of_contents(lines)
+        return literal_symbols(_table_of_contents(lines))
     blocks: list[str] = []
     table: list[str] = []
     for line in lines:
@@ -139,7 +140,7 @@ def readable_evidence_body(body: str) -> str:
             blocks.append(_literal_line(stripped))
     if table:
         blocks.append("\n".join(table))
-    return "\n\n".join(blocks)
+    return literal_symbols("\n\n".join(blocks))
 
 
 def _literal_line(line: str) -> str:
@@ -244,6 +245,85 @@ def streaming_answer_text(partial: str) -> str:
     if opening > partial.rfind("]"):
         partial = partial[:opening]
     return strip_citations(partial)
+
+
+# Code blocks and code spans are matched first so that their asterisks are left alone.
+CODE_OR_BOLD = re.compile(
+    r"(```.*?(?:```|\Z)|`[^`\n]*`)"
+    r"|\*\*(?=[^\s*])([^\n]+?)(?<=[^\s*])\*\*"
+    r"|(?<![\\*])\*(?!\*)(?=[^\s*])([^\n*]+?)(?<=[^\s*])\*(?!\*)",
+    re.DOTALL,
+)
+
+
+def _is_punctuation(char: str) -> bool:
+    return unicodedata.category(char)[0] in "PS"
+
+
+def _is_letter(char: str) -> bool:
+    return bool(char) and not char.isspace() and not _is_punctuation(char)
+
+
+CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)
+# "<START>" would be taken for an HTML tag and dropped; <br>, <sub> and <sup> stay as markup.
+TAG_LIKE = re.compile(r"<(?!(?:br|sub|sup)\s*/?>|/(?:sub|sup)>)(?=[A-Za-z/!?])", re.IGNORECASE)
+COMPARISON_LINE = re.compile(r"(?m)^([ \t]*)>(?=[ \t]*[\d=])")
+INTRAWORD_STAR = re.compile(r"(?<=[0-9A-Za-z])(?<!\*)\*(?!\*)(?=[0-9A-Za-z])")
+UNDERSCORE_BOLD = re.compile(r"(?<![A-Za-z0-9_\\])__(?=[^\s_])([^\n]*?[^\s_])__(?![A-Za-z0-9_])")
+CITATION_LIKE_LINK = re.compile(r"\](?=\((?!https?://|mailto:|[/#]))")
+NEGATIVE_TEMPERATURE = re.compile(r"(?m)^([ \t]*)-(?=[ \t]+\d[\d.]*[ \t]*[°℃])")
+YEAR_LINE = re.compile(r"(?m)^([ \t]*\d{4,})\.(?=[ \t])")
+
+
+def _underscore_bold(match: re.Match[str]) -> str:
+    inner = match.group(1)
+    if re.fullmatch(r"\w+", inner, re.ASCII):  # __init__: an identifier, keep it as written
+        return f"\\_\\_{inner}\\_\\_"
+    return f"**{inner}**"
+
+
+def literal_symbols(text: str) -> str:
+    """Keep manual notation from being read as Markdown or HTML, outside code.
+
+    Two "~" in a paragraph strike through what is between them ("20~25 ... 0.1~0.3"), a tag-like
+    "<START>" disappears, and a line starting "> 5 V" turns into a quote without its ">".
+    """
+    parts = CODE.split(text)
+    for index in range(0, len(parts), 2):
+        part = parts[index].replace("~", "～")
+        part = TAG_LIKE.sub("&lt;", part)
+        part = COMPARISON_LINE.sub(r"\1\\>", part)
+        part = part.replace("$$", "\\$\\$")  # would open a formula
+        part = INTRAWORD_STAR.sub(r"\\*", part)  # 2*3*4
+        part = UNDERSCORE_BOLD.sub(_underscore_bold, part)
+        part = CITATION_LIKE_LINK.sub(r"\\]", part)  # [BR P.34](前輪) is not a link
+        part = NEGATIVE_TEMPERATURE.sub(r"\1\\-", part)  # "- 40°C" is not a list item
+        parts[index] = YEAR_LINE.sub(r"\1\\.", part)
+    return "".join(parts)
+
+
+def renderable_markdown(text: str) -> str:
+    """An answer as the Markdown component should receive it."""
+    return renderable_bold(literal_symbols(text))
+
+
+def renderable_bold(text: str) -> str:
+    """Make ``**bold**`` next to CJK text render.
+
+    CommonMark does not close "**扭力：**上" (punctuation inside, a letter outside), nor open the
+    mirrored case, so the asterisks show on the page. A space outside the delimiter fixes both.
+    """
+    def spaced(match: re.Match[str]) -> str:
+        inner = match.group(2) or match.group(3)
+        if inner is None or "\n" in inner:
+            return match.group(0)
+        before = text[match.start() - 1] if match.start() else ""
+        after = text[match.end():match.end() + 1]
+        lead = " " if _is_punctuation(inner[0]) and _is_letter(before) else ""
+        trail = " " if _is_punctuation(inner[-1]) and _is_letter(after) else ""
+        return f"{lead}{match.group(0)}{trail}"
+
+    return CODE_OR_BOLD.sub(spaced, text)
 
 
 def answer_for_grading(shown: str, original: str | None) -> str:
