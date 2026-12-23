@@ -767,7 +767,7 @@ def query_graph_iframe(graph: Mapping[str, Any] | None) -> str:
     page = html.escape(render_query_graph_page(graph), quote=True)
     return (
         f'<iframe title="知識圖譜脈絡" srcdoc="{page}" allowfullscreen '
-        f'style="width:100%;height:{GRAPH_HEIGHT_PX}px;border:1px solid #d8dee8;border-radius:12px;background:#ffffff">'
+        f'style="width:100%;height:min({GRAPH_HEIGHT_PX}px,calc(100vh - 120px));min-height:460px;border:1px solid #d8dee8;border-radius:12px;background:#ffffff">'
         "</iframe>"
     )
 
@@ -1016,7 +1016,7 @@ __SCRIPTS__
   function entityFont() { return Math.min(16, Math.max(11, 8 / zoomNow)); }
   function reportFont() { return Math.min(16, Math.max(11, 6.5 / zoomNow)); }
   function regionFont() { return Math.min(44, Math.max(16, 11 / zoomNow)); }
-  var cy = cytoscape({container: document.getElementById("cy"), elements: initial, style: makeStyle(),
+  var cy = cytoscape({container: document.getElementById("cy"), elements: initial, style: makeStyle(), pixelRatio: Math.max(2, window.devicePixelRatio || 1),
     minZoom: 0.05, maxZoom: 4, boxSelectionEnabled: false});
   var lastBucket = 0;
   cy.on("zoom", function () {
@@ -1663,6 +1663,8 @@ __SCRIPTS__
     zoomRaf = requestAnimationFrame(stepZoom);
   }
   cyBox.addEventListener("wheel", function (event) {
+    // At the zoom limit the wheel goes on to scroll the page, so the graph never traps the scrollbar.
+    if ((event.deltaY > 0 && cy.zoom() <= cy.minZoom() * 1.001) || (event.deltaY < 0 && cy.zoom() >= cy.maxZoom() * 0.999)) return;
     event.preventDefault(); userMoved = true;
     var r = cyBox.getBoundingClientRect();
     zoomAnchor = {x: event.clientX - r.left, y: event.clientY - r.top};
