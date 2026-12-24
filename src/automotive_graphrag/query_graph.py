@@ -61,12 +61,27 @@ METHOD_MESSAGES = {
 GRAPH_EVIDENCE_JUMP_JS = r"""() => {
   if (window.__graphEvidenceJump) return;
   window.__graphEvidenceJump = true;
+  // Where the browser cannot fullscreen an iframe (iPhone), pin it over the whole screen instead.
+  const pin = (frame, on) => {
+    if (on && frame.dataset.pinned == null) {
+      frame.dataset.pinned = frame.style.cssText;
+      frame.style.cssText += ";position:fixed;inset:0;width:100vw;height:100dvh;max-height:none;min-height:0;z-index:2147483000;border:0;border-radius:0";
+      document.documentElement.style.overflow = "hidden";
+    } else if (!on && frame.dataset.pinned != null) {
+      frame.style.cssText = frame.dataset.pinned; delete frame.dataset.pinned;
+      document.documentElement.style.overflow = "";
+    }
+    frame.contentWindow.postMessage({type: "graph-fullscreen-state", on: on}, "*");
+  };
   window.addEventListener("message", (event) => {
     const data = event.data;
-    if (!data || data.type !== "graph-evidence" || !/^E\d+$/.test(String(data.evidenceId || ""))) return;
+    if (!data || (data.type !== "graph-evidence" && data.type !== "graph-fullscreen")) return;
     const frame = [...document.querySelectorAll('iframe[title="知識圖譜脈絡"]')]
       .find((item) => item.contentWindow === event.source);
     if (!frame) return;
+    if (data.type === "graph-fullscreen") { pin(frame, !!data.on); return; }
+    if (!/^E\d+$/.test(String(data.evidenceId || ""))) return;
+    pin(frame, false);
     if (document.fullscreenElement) document.exitFullscreen();
     const root = frame.closest(".gradio-container") || document;
     const wanted = new RegExp("^" + data.evidenceId + "(?!\\d)");
@@ -767,7 +782,7 @@ def query_graph_iframe(graph: Mapping[str, Any] | None) -> str:
     page = html.escape(render_query_graph_page(graph), quote=True)
     return (
         f'<iframe title="知識圖譜脈絡" srcdoc="{page}" allowfullscreen '
-        f'style="width:100%;height:min({GRAPH_HEIGHT_PX}px,calc(100vh - 120px));min-height:460px;border:1px solid #d8dee8;border-radius:12px;background:#ffffff">'
+        f'style="width:100%;height:clamp(440px,130vw,min({GRAPH_HEIGHT_PX}px,calc(100vh - 140px)));border:1px solid #d8dee8;border-radius:12px;background:#ffffff">'
         "</iframe>"
     )
 
@@ -879,6 +894,36 @@ button{font-family:inherit}
 #theme{min-width:64px}
 #panel .rel .nm{display:flex;align-items:center;gap:8px;min-width:0}
 #panel .rel .nm i{width:10px;height:10px;border-radius:50%;flex:none;border:1px solid rgba(0,0,0,.15)}
+
+#sheetbtn,#fsexit{display:none}
+@media (max-width:760px){
+  #bar{flex-wrap:nowrap;overflow-x:auto;gap:8px;padding:7px 10px;-webkit-overflow-scrolling:touch}
+  #bar>*{flex:none}
+  #search{order:-2}
+  #fullscreen{order:-1}
+  #bar,#legend{scrollbar-width:none}
+  #bar::-webkit-scrollbar,#legend::-webkit-scrollbar{display:none}
+  #bar .spacer,#hint,#stats,#export-svg,#export-png,#bar label[title^="聚焦"]{display:none}
+  #bar input[type=search]{width:150px;font-size:16px}
+  #bar button,#bar select{padding:7px 12px;font-size:13px}
+  #cy{inset:0}
+  body.sheet-open #cy{bottom:46%}
+  #panel{top:auto;left:0;right:0;bottom:0;width:auto;height:46%;display:none;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;box-shadow:0 -8px 24px rgba(0,0,0,.18);padding:14px 16px 28px;-webkit-overflow-scrolling:touch}
+  body.sheet-open #panel{display:block}
+  #sheetbtn{display:block;position:absolute;z-index:11;left:10px;bottom:10px;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.25)}
+  body.sheet-open #sheetbtn{bottom:calc(46% + 10px)}
+  #zoomhud{right:10px;bottom:10px}
+  body.pinned #fsexit{display:block;position:absolute;z-index:30;top:10px;right:10px;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--strong);color:var(--surface);font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.3)}
+  body.sheet-open #zoomhud{bottom:calc(46% + 10px)}
+  #zoomhud button{height:36px;min-width:36px}
+  #zoom-pct,#box-zoom,#minimap,#tip{display:none!important}
+  #modebar{max-width:92%;white-space:normal;text-align:center;border-radius:14px}
+  #legend{flex-wrap:nowrap;overflow-x:auto;gap:6px 14px;padding:7px 10px;-webkit-overflow-scrolling:touch}
+  #legend .grp{flex-wrap:nowrap;flex:none}
+  #legend .ttl{white-space:nowrap}
+  .chip{white-space:nowrap;padding:5px 11px}
+}
+@media (pointer:coarse){ #box-zoom{display:none!important} #panel button.act{padding:8px 14px} }
 </style>
 __SCRIPTS__
 </head><body>
@@ -910,6 +955,8 @@ __SCRIPTS__
   <div id="tip"></div>
   <div id="modebar"></div>
   <aside id="panel"></aside>
+  <button id="sheetbtn" type="button">看說明 ▴</button>
+  <button id="fsexit" type="button">✕ 退出全螢幕</button>
   <canvas id="minimap" width="336" height="224"></canvas>
   <div id="zoomhud">
     <button id="zoom-out" type="button" title="縮小">－</button>
@@ -1092,7 +1139,7 @@ __SCRIPTS__
     eles = eles || cy.elements(":visible");
     userMoved = false;
     updateBounds();
-    cy.fit(eles, 72);
+    cy.fit(eles, window.innerWidth <= 760 ? 28 : 72);
     // A few nodes would otherwise fill the frame at maximum zoom.
     if (cy.zoom() > MAX_FIT_ZOOM) { cy.zoom(MAX_FIT_ZOOM); cy.center(eles); }
     clampView();
@@ -1236,7 +1283,20 @@ __SCRIPTS__
     var b = el("button", text, "act" + (primary ? " primary" : "") + (small ? " small" : "") + (danger ? " evidence" : "")); b.type = "button"; b.addEventListener("click", handler); return b;
   }
   function evidenceId(label) { var m = /^(E\d+)\s/.exec(label); return m ? m[1] : ""; }
+  var narrowQuery = window.matchMedia ? window.matchMedia("(max-width:760px)") : {matches: false};
+  var sheetReady = false, sheetBtn = document.getElementById("sheetbtn");
+  function setSheet(open) {
+    if (!narrowQuery.matches && open) return;
+    document.body.classList.toggle("sheet-open", open);
+    sheetBtn.textContent = open ? "收起說明 ▾" : "看說明 ▴";
+    cy.resize();
+    var chosen = cy.$(":selected");
+    if (open && chosen.nonempty()) cy.animate({center: {eles: chosen.first()}}, {duration: 200});
+  }
+  sheetBtn.addEventListener("click", function () { setSheet(!document.body.classList.contains("sheet-open")); });
+  if (narrowQuery.addEventListener) narrowQuery.addEventListener("change", function () { if (!narrowQuery.matches) setSheet(false); });
   function begin(eyebrow) {
+    if (sheetReady) setSheet(true);
     panel.innerHTML = ""; setActiveChip(null);
     if (eyebrow) panel.appendChild(el("div", eyebrow, "eyebrow"));
   }
@@ -1416,8 +1476,9 @@ __SCRIPTS__
     }
   }
   intro();
+  sheetReady = true;
   cy.on("tap", "node, edge", function (event) { show(event.target); });
-  cy.on("tap", function (event) { if (event.target === cy) { intro(); cy.elements().unselect(); } });
+  cy.on("tap", function (event) { if (event.target === cy) { intro(); cy.elements().unselect(); setSheet(false); } });
 
   // ---------- 聚焦（可累加）、懸停高亮、提示 ----------
   var focusRoot = null, unfocusBtn = document.getElementById("unfocus"), depthSel = document.getElementById("depth");
@@ -1599,6 +1660,7 @@ __SCRIPTS__
   boxBtn.addEventListener("click", function () { setBoxMode(!boxMode); });
   // Touch screens have no right button or space bar: give them Cytoscape's own pan and pinch.
   window.addEventListener("touchstart", function () { cy.userZoomingEnabled(true); }, {once: true, passive: true});
+  if (window.matchMedia && window.matchMedia("(pointer:coarse)").matches) cy.userZoomingEnabled(true);
   var spaceDown = false, panning = null, boxEl = null, boxStart = null;
   function setCursor() { cyBox.style.cursor = panning ? "grabbing" : (spaceDown ? "grab" : ""); }
   window.addEventListener("keydown", function (event) {
@@ -1730,10 +1792,24 @@ __SCRIPTS__
 
   // ---------- 全螢幕 ----------
   var fsBtn = document.getElementById("fullscreen");
-  if (!(window.frameElement && window.frameElement.requestFullscreen)) fsBtn.style.display = "none";
+  var nativeFs = !!(window.frameElement && window.frameElement.requestFullscreen), pinnedFs = false;
+  if (window.parent === window) fsBtn.style.display = "none";
+  function showPinned(on) {
+    pinnedFs = on; fsBtn.textContent = on ? "退出全螢幕" : "全螢幕"; document.body.classList.toggle("pinned", on);
+    // The frame changes size: show the whole graph again unless a node is being examined.
+    setTimeout(function () { cy.resize(); if (!focusRoot) fit(); }, 350);
+  }
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.type === "graph-fullscreen-state") showPinned(!!event.data.on);
+  });
+  document.getElementById("fsexit").addEventListener("click", function () { fsBtn.click(); });
   fsBtn.addEventListener("click", function () {
-    var host = window.parent.document;
-    if (host.fullscreenElement) host.exitFullscreen(); else window.frameElement.requestFullscreen();
+    if (nativeFs) {
+      var host = window.parent.document;
+      if (host.fullscreenElement) host.exitFullscreen(); else window.frameElement.requestFullscreen();
+    } else {
+      showPinned(!pinnedFs); window.parent.postMessage({type: "graph-fullscreen", on: pinnedFs}, "*");
+    }
   });
 
   // ---------- 搜尋定位 ----------

@@ -303,6 +303,17 @@ class PageTests(unittest.TestCase):
             self.assertIn(marker, page)
         self.assertIn("allowfullscreen", query_graph_iframe(graph))
 
+    def test_page_is_usable_on_narrow_screens(self) -> None:
+        graph = build_query_graph("", {"entities": [{"id": "1", "entity": "PAD"}]}, "local", {}, [])
+        page = render_query_graph_page(graph)
+        # Below 760px the side panel becomes a bottom sheet that the person opens and closes.
+        for marker in ("@media (max-width:760px)", 'id="sheetbtn"', "sheet-open", 'id="fsexit"', "graph-fullscreen", "pointer:coarse"):
+            self.assertIn(marker, page)
+        # The frame must follow the screen width instead of keeping a fixed desktop height.
+        self.assertIn("clamp(", query_graph_iframe(graph))
+        # Iframes that cannot go fullscreen natively (iPhone) are pinned over the page by the host script.
+        self.assertIn("graph-fullscreen", query_graph.GRAPH_EVIDENCE_JUMP_JS)
+
     def test_static_scripts_are_present(self) -> None:
         for name in query_graph.SCRIPT_FILES:
             self.assertTrue((query_graph.STATIC_DIR / name).is_file(), name)
