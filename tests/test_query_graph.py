@@ -199,6 +199,10 @@ class CommunityGraphTests(unittest.TestCase):
         self.assertIn("indirect", pad["classes"])
         self.assertEqual(element(graph, "e4")["data"]["parent"], "c2")
         self.assertFalse(element(graph, "e4")["data"]["related"])
+        # The page can offer "view source" only if member entities name the evidence rows they come from.
+        self.assertEqual(pad["data"]["page_count"], 1)
+        self.assertTrue(pad["data"]["pages"][0].startswith("E1 "))
+        self.assertEqual(element(graph, "e4")["data"]["pages"], [])  # its passage is not in this answer's evidence
         self.assertEqual({item["data"]["id"] for item in graph["elements"] if item["data"]["kind"] == "relationship"},
                          {"r10", "r11", "r12"})
         self.assertEqual(graph["stats"]["entities"], 4)
@@ -209,7 +213,7 @@ class CommunityGraphTests(unittest.TestCase):
         self.assertEqual(graph["mode"], "empty")
         self.assertIn("重新提問", graph["message"])
 
-    def test_drift_draws_primer_and_follow_up_reports_only(self) -> None:
+    def test_drift_draws_primer_and_follow_up_reports_with_folded_members(self) -> None:
         context = {"entities": [], "sources": [{"id": "101", "text": "x"}],
                    "reports": [{"id": "2", "title": "Wipers", "content": "w"}],
                    "drift_primer_reports": [{"id": "1", "order": 1}, {"id": "2", "order": 2}]}
@@ -217,7 +221,19 @@ class CommunityGraphTests(unittest.TestCase):
                                   [evidence("tu1", cited=True)])
 
         self.assertEqual(graph["mode"], "community")
-        self.assertEqual(graph["stats"]["entities"], 0)
+        reports = [item for item in graph["elements"] if item["data"]["kind"] == "report"]
+        self.assertEqual({item["data"]["id"] for item in reports}, {"c1", "c2"})  # no other report is invented
+        # Members of the related report are drawn; those of the unrelated one wait folded for a click.
+        self.assertEqual(graph["stats"]["entities"], 3)
+        self.assertEqual(graph["stats"]["folded_entities"], 1)
+        self.assertEqual(element(graph, "e1")["data"]["parent"], "c1")
+        self.assertNotIn("collapsed", element(graph, "e1")["data"])
+        self.assertTrue(element(graph, "e4")["data"]["collapsed"])
+        self.assertEqual(element(graph, "e4")["data"]["parent"], "c2")
+        self.assertTrue(element(graph, "r12")["data"]["collapsed"])  # an edge to a folded member folds too
+        self.assertNotIn("collapsed", element(graph, "r10")["data"])
+        self.assertNotIn("region", element(graph, "c2")["classes"])  # a report with only folded members is a leaf
+        self.assertIn("region", element(graph, "c1")["classes"])
         brakes = element(graph, "c1")
         self.assertEqual(brakes["data"]["label"], "Brakes")  # title from the index
         self.assertEqual(brakes["data"]["stage"], "起手")
@@ -280,6 +296,24 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(scripts), len(query_graph.SCRIPT_FILES))
         self.assertFalse(any("svg" in src for src in scripts))
 
+    def test_page_has_focus_filter_fullscreen_and_evidence_jump(self) -> None:
+        graph = build_query_graph("", {"entities": [{"id": "1", "entity": "PAD"}]}, "local", {}, [])
+        page = render_query_graph_page(graph)
+        for marker in ('id="depth"', 'id="unfocus"', 'id="fullscreen"', 'id="hint"', "graph-evidence", "ResizeObserver"):
+            self.assertIn(marker, page)
+        self.assertIn("allowfullscreen", query_graph_iframe(graph))
+
+    def test_page_is_usable_on_narrow_screens(self) -> None:
+        graph = build_query_graph("", {"entities": [{"id": "1", "entity": "PAD"}]}, "local", {}, [])
+        page = render_query_graph_page(graph)
+        # Below 760px the side panel becomes a bottom sheet that the person opens and closes.
+        for marker in ("@media (max-width:760px)", 'id="sheetbtn"', "sheet-open", 'id="fsexit"', "graph-fullscreen", "pointer:coarse"):
+            self.assertIn(marker, page)
+        # The frame must follow the screen width instead of keeping a fixed desktop height.
+        self.assertIn("clamp(", query_graph_iframe(graph))
+        # Iframes that cannot go fullscreen natively (iPhone) are pinned over the page by the host script.
+        self.assertIn("graph-fullscreen", query_graph.GRAPH_EVIDENCE_JUMP_JS)
+
     def test_static_scripts_are_present(self) -> None:
         for name in query_graph.SCRIPT_FILES:
             self.assertTrue((query_graph.STATIC_DIR / name).is_file(), name)
@@ -287,3 +321,11 @@ class PageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_answer_links_map_cited_sentences_to_nodes():
+    graph = {"elements": [{"data": {"id": "e3"}}, {"data": {"id": "r7"}}, {"data": {"id": "c1"}}]}
+    answer = "煞車片要更換。[Data: Entities (3, 99); Relationships (7)] 另一句沒有引用。 報告說明。[Data: Reports (1)]"
+    links = query_graph.answer_links(answer, graph)
+    assert [item["ids"] for item in links] == [["e3", "r7"], ["c1"]]
+    assert links[0]["text"].startswith("煞車片要更換")
