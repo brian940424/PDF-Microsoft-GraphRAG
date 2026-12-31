@@ -109,6 +109,7 @@ def normalize_sources(
 
 def answered_question(
     base: BatchQuestion, answer: str, pairs: list[tuple[str, int]], completed_at: str,
+    answer_model: str = "",
 ) -> BatchQuestion:
     """The base question with the outside answer; each cited page is a retrieved, cited text unit.
 
@@ -132,7 +133,7 @@ def answered_question(
         )]
     return replace(
         base.reset(), status="COMPLETED", answer=answer, completed_at=completed_at,
-        retrieved_evidence=tuple(evidence),
+        retrieved_evidence=tuple(evidence), answer_model=answer_model,
     )
 
 
@@ -160,10 +161,10 @@ def build_external_question_set(
     for number, base_question in enumerate(base.questions, start=1):
         row = answers.get(number)
         if row is None:
-            questions.append(answered_question(base_question, MISSING_ANSWER, [], now))
+            questions.append(answered_question(base_question, MISSING_ANSWER, [], now, label))
             continue
         pairs = normalize_sources(row["answer_sources"], documents, warnings, f"第 {number} 題")
-        questions.append(answered_question(base_question, str(row["answer"]), pairs, now))
+        questions.append(answered_question(base_question, str(row["answer"]), pairs, now, label))
     created = question_sets.create_with_questions(
         project_id,
         f"{base.name}｜外部AI：{label}",

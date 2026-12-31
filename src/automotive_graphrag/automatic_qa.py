@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -12,6 +13,7 @@ from typing import Callable
 
 from .cancellation import JobStopped, raise_if_stopped
 from .automatic_evaluation import AutomaticEvaluationResult, AutomaticEvaluationService
+from .evaluation_history import retrieval_section, save_run, update_run
 from .projects import ProjectError, ProjectStore
 from .question_generation import QuestionGenerationService, normalize_question
 from .question_sets import DESIGN_STRATEGIES, DESIGN_STRATEGY_LABELS, BatchQuestion, QuestionSet, QuestionSetService, infer_answer_scope
@@ -19,6 +21,9 @@ from .querying import QueryResult, QueryService
 from .retrieval_evaluation import RetrievalEvaluationResult, RetrievalEvaluationService
 from .source_sampling import SourceSamplingService
 from .strategy_questions import StrategyQuestionGenerator
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +359,7 @@ class AutomaticQATestService:
         bypass_cache: bool = False,
     ) -> AutomaticQAReport:
         """Generate and persist answers only; judging is a separate user action."""
+        self.judging.preserve_result(project_id, question_set_id)
         report = self._run_existing(
             self.question_sets.get(project_id, question_set_id),
             "—",
@@ -371,7 +377,24 @@ class AutomaticQATestService:
             bypass_cache=bypass_cache,
         )
         self.judging.clear_result(project_id, question_set_id)
+        if any(item.status == "COMPLETED" for item in report.question_set.questions):
+            try:
+                save_run(self.projects.path_for(project_id), report.question_set, "answers")
+            except OSError as exc:  # the answers are already saved in the question set
+                logger.warning("無法保存作答歷史：%s", exc)
         return report
+
+    def _save_retrieval_history(self, project_id, question_set_id, judge, retrieval) -> None:
+        """Add the retrieval metrics to the evaluation's own history file."""
+        if judge is None or not judge.history_file:
+            return
+        try:
+            update_run(
+                self.projects.path_for(project_id), question_set_id, judge.history_file,
+                retrieval=retrieval_section(retrieval),
+            )
+        except (OSError, ValueError) as exc:
+            logger.warning("無法保存檢索指標歷史：%s", exc)
 
     def evaluate_existing(
         self,
@@ -429,6 +452,7 @@ class AutomaticQATestService:
             retrieval = self.retrieval.evaluate(
                 project_id, question_set_id, top_k=top_k, method=question_set.method or method
             )
+            self._save_retrieval_history(project_id, question_set_id, judge, retrieval)
         except ProjectError as exc:
             retrieval_error = str(exc)
         return AutomaticQAReport(
@@ -536,6 +560,7 @@ class AutomaticQATestService:
             retrieval = self.retrieval.evaluate(
                 updated.project_id, updated.question_set_id, top_k=top_k, method=method
             )
+            self._save_retrieval_history(updated.project_id, updated.question_set_id, judge, retrieval)
         except ProjectError as exc:
             retrieval_error = str(exc)
         return AutomaticQAReport(

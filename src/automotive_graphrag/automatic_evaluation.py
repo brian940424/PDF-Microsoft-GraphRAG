@@ -49,6 +49,9 @@ from .connections import (
 )
 from .documents import DocumentService
 from .duplicate_passages import PageEquivalence
+from .evaluation_history import (
+    answer_model_summary, history_directory, retrieval_section, save_run, update_run,
+)
 from .projects import ProjectError, ProjectStore
 from .question_sets import BatchQuestion, QuestionSetService
 from .reviews import ReviewService
@@ -201,6 +204,11 @@ class AutomaticEvaluationResult:
     average_source_score: float | None = None
     average_combined_score: float | None = None
     stopped: bool = False
+    # The model(s) that wrote the judged answers, and the judges' reasoning effort; "" when not recorded.
+    answer_model: str = ""
+    judge_reasoning_effort: str = ""
+    # This evaluation's own file in runs/evaluation-history/; "" for results saved before it existed.
+    history_file: str = ""
 
 
 def average_judge_score(judges: Sequence[JudgeScore]) -> float | None:
@@ -517,7 +525,16 @@ class AutomaticEvaluationService:
             average_source_score=self._mean_present(item.source_score for item in items),
             average_combined_score=self._average_final_score(items),
             stopped=stopped,
+            answer_model=answer_model_summary(question_set.questions),
+            judge_reasoning_effort=reasoning_effort if enable_llm_judge else "",
         )
+        self.preserve_result(project_id, question_set_id)
+        try:
+            result = replace(result, history_file=save_run(
+                self.projects.path_for(project_id), question_set, "evaluation", evaluation=asdict(result),
+            ))
+        except OSError as exc:  # the scores themselves must still be saved
+            logger.warning("無法保存評測歷史：%s", exc)
         self._write(result)
         return result
 
@@ -792,6 +809,9 @@ class AutomaticEvaluationService:
             average_combined_score=self._average_final_score(items),
         )
         self._write(updated)
+        update_run(
+            self.projects.path_for(project_id), question_set_id, updated.history_file, evaluation=asdict(updated),
+        )
         return updated
 
     @staticmethod
@@ -812,6 +832,32 @@ class AutomaticEvaluationService:
     def _mean_present(values) -> float | None:
         present = [value for value in values if value is not None]
         return sum(present) / len(present) if present else None
+
+    def preserve_result(self, project_id: str, question_set_id: str) -> None:
+        """Copy the latest result into the history if it has no file there (saved by an older version).
+
+        Call before the result or the answers it scored are overwritten."""
+        path = self._path(project_id, question_set_id)
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        project_path = self.projects.path_for(project_id)
+        name = value.get("history_file") or ""
+        if name and (history_directory(project_path, question_set_id) / name).is_file():
+            return
+        sections = {"evaluation": value}
+        try:
+            retrieval = json.loads(
+                (project_path / "runs" / f"retrieval-evaluation-{question_set_id}.json").read_text(encoding="utf-8")
+            )
+            sections["retrieval"] = retrieval_section(retrieval)
+        except (OSError, ValueError):
+            pass  # not every evaluation has retrieval metrics
+        try:
+            save_run(project_path, self.question_sets.get(project_id, question_set_id), "evaluation", **sections)
+        except OSError as exc:
+            raise ProjectError("無法保存前次評測結果，已停止以免覆蓋") from exc
 
     def clear_result(self, project_id: str, question_set_id: str) -> None:
         path = self._path(project_id, question_set_id)
