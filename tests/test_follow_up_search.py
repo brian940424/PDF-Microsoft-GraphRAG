@@ -110,6 +110,14 @@ class FallbackTests(unittest.TestCase):
                 self.assertIn("未說明須先拆哪些物件", missing[0])
                 self.assertEqual(result.attempts[1]["queries"], ["q"])
 
+    def test_gap_stated_clauses_after_its_subject_is_followed_up(self) -> None:
+        gap = "資料只說要解除 J 形扣，未說明底部與兩側的解除方式。[Data: Sources (1)]"
+        result = search_with_fallback(
+            StrategyDecision("basic", "原因"), lambda _: SearchOutcome(gap), lambda _: AnswerCheck(True, "找到"),
+            follow_up=lambda *_: SearchOutcome(ANSWER, queries=("q",)),
+        )
+        self.assertEqual((result.outcome.answer, len(result.attempts)), (ANSWER, 2))
+
     def test_gap_is_ignored_without_follow_up(self) -> None:
         answer = "更換感知器 [Data: Sources (1)]。提供的資料未說明須先拆哪些物件。"
         result = search_with_fallback(

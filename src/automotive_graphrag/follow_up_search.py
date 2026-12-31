@@ -26,7 +26,7 @@ from .cross_references import (
 from .evaluation.source_scoring import cited_text_unit_ids
 from .strategy_routing import StrategyDecision
 
-FOLLOW_UP_VERSION = 1
+FOLLOW_UP_VERSION = 2
 MAX_NAMED_PAGES = 3
 _PAGE_NAME = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,4})-(\d{1,4})(?!\d)")
 

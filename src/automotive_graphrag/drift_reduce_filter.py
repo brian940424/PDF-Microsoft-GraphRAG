@@ -32,6 +32,14 @@ _REMARK = re.compile(
     rf"|(?:^|[，,]\s*)(?:但|不過|然而|惟)並?(?:沒有|未){_VERB}",
     re.IGNORECASE,
 )
+# Wider than _REMARK, for detection only (gap_remarks): the subject may sit clauses earlier
+# ("資料只說…，未說明…") and an adverb may split the verb ("資料未明文規定"). "未要求" and a bare
+# "未規定" are left out: they usually answer that something is not needed.
+_GAP = re.compile(
+    rf"{_SUBJECT}[^。！？\n]*?(?:並未|未|沒有)"
+    rf"(?:另外|另行|直接|進一步|具體|逐一|分別|特別)?(?:{_VERB}|明文|明說|明訂|記錄|提到|註明|標明|交代|區分)",
+    re.IGNORECASE,
+)
 _SENTENCE = re.compile(r"[^。！？!?\n]*?(?:[。！？!?]+|\.(?=\s|$)|\n|$)")
 # Citations follow the full stop of the sentence they support, so they open the next match.
 _CITATION_PREFIX = re.compile(r"^[ \t]*(?:\[Data:[^\]]*\][ \t]*)+")
@@ -78,6 +86,19 @@ def strip_remarks(text: str) -> tuple[str, list[str]]:
             kept_sentences.append("\n")
     cleaned = re.sub(r"\n{3,}", "\n\n", "".join(kept_sentences)).strip()
     return cleaned, [clause for clause in removed if clause]
+
+
+def gap_remarks(text: str) -> list[str]:
+    """What an answer says the material does not state; used to decide on a follow-up search (F-52).
+
+    Broader than ``strip_remarks``, which deletes text and must stay narrow: a false hit here only
+    costs one more search.
+    """
+    removed = strip_remarks(text)[1]
+    if removed:
+        return removed
+    sentences = (_CITATION_PREFIX.sub("", match.group(0)).strip() for match in _SENTENCE.finditer(text))
+    return [sentence for sentence in sentences if _GAP.search(sentence)]
 
 
 def _split_clauses(sentence: str) -> list[str]:

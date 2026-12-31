@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterable
 from .answer_extraction import needs_two_stage
 from .answer_prompts import INSUFFICIENT_DATA_PHRASE, INSUFFICIENT_DATA_PHRASE_EN
 from .connections import chat_completion_api_params, extract_json_object, llm_request_headers
-from .drift_reduce_filter import strip_remarks
+from .drift_reduce_filter import gap_remarks
 from .evaluation.source_scoring import citation_blocks, cited_text_unit_ids
 from .evidence import EvidenceService
 from .llm_usage import ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, ROUTING_STAGE, call_record
@@ -412,7 +412,7 @@ def search_with_fallback(
             else:
                 verdict = _insufficient_as_partial(outcome.answer, check(outcome.answer))
             if follow_up is not None and method == "basic" and unfinished is None and verdict.found:
-                remarks = strip_remarks(outcome.answer)[1]
+                remarks = gap_remarks(outcome.answer)
                 if remarks:
                     accepted = (outcome, verdict)
                     verdict = replace(
