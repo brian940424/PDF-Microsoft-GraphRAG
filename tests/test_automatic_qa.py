@@ -52,6 +52,9 @@ class NoJudge:
     def clear_result(self, *args, **kwargs):
         return None
 
+    def preserve_result(self, *args, **kwargs):
+        return None
+
 
 class NoRetrieval:
     def evaluate(self, *args, **kwargs):
@@ -346,6 +349,10 @@ class QuestionSetSelectorUiTests(unittest.TestCase):
         self.newer = self.question_sets.create("P", "新題目集")
         self.runs = self.store.path_for("P") / "runs"
         self.runs.mkdir(exist_ok=True)
+        self.history = self.runs / "evaluation-history"
+        for question_set in (self.older, self.newer):
+            (self.history / question_set.question_set_id).mkdir(parents=True)
+            (self.history / question_set.question_set_id / "run.json").write_text("{}", encoding="utf-8")
         for prefix in ("automatic-evaluation", "retrieval-evaluation"):
             (self.runs / f"{prefix}-{self.newer.question_set_id}.json").write_text("{}", encoding="utf-8")
 
@@ -361,6 +368,7 @@ class QuestionSetSelectorUiTests(unittest.TestCase):
         self.assertIn("已刪除題目集「新題目集」", message)
         self.assertEqual(self.ids(), [self.older.question_set_id])
         self.assertEqual(list(self.runs.glob(f"*{self.newer.question_set_id}*")), [])
+        self.assertEqual([path.name for path in self.history.iterdir()], [self.older.question_set_id])
         self.assertEqual(view[1], self.older.question_set_id)
         self.assertFalse(confirmation)
 

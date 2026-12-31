@@ -106,6 +106,10 @@ class BatchQuestion:
     design_strategy: str = ""
     answer_scope: str = ""
     answer_scope_inferred: bool = False
+    # Which model wrote the answer, and its record in runs/queries.jsonl; "" when not recorded.
+    answer_model: str = ""
+    answer_reasoning_effort: str = ""
+    query_id: str = ""
 
     def reset(self) -> "BatchQuestion":
         """The same question back to PENDING with its gold data and design metadata but no answer."""
@@ -269,6 +273,7 @@ class QuestionSetService:
                     routed_method=result.method if result.requested_method == "auto" else "",
                     routing_reason=(result.routing_reason or "") if result.requested_method == "auto" else "",
                     **_cost_fields(result.execution_metadata),
+                    **_answer_run_fields(result),
                 )
             )
         updated = self._replace(question_set, questions, method, response_type=response_type)
@@ -399,6 +404,7 @@ class QuestionSetService:
                     duration_seconds=result.duration_seconds,
                     completed_at=result.completed_at,
                     retrieved_evidence=result.evidence,
+                    **_answer_run_fields(result),
                 )
             except Exception as exc:
                 questions[index] = replace(
@@ -987,6 +993,15 @@ class QuestionSetService:
         finally:
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)
+
+
+def _answer_run_fields(result: QueryResult) -> dict[str, str]:
+    metadata = result.execution_metadata or {}
+    return {
+        "answer_model": str(metadata.get("model") or ""),
+        "answer_reasoning_effort": str(metadata.get("reasoning_effort") or ""),
+        "query_id": result.query_id or "",
+    }
 
 
 def _cost_fields(execution_metadata: dict | None) -> dict:

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from automotive_graphrag.drift_compat import (
     SamplingParameterFilter,
     _filter_engine_model,
+    intermediate_answers,
     merge_local_contexts,
     run_drift_search,
 )
@@ -184,6 +185,68 @@ class DriftCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(answer, "answer")
         self.assertEqual(list(context["sources"]["id"]), ["1", "2"])
+        self.assertNotIn("drift_intermediate_answers", context)
+
+    def test_drift_entrypoint_keeps_intermediate_answers_given_to_reduce(self):
+        import pandas as pd
+        from graphrag.api import query as query_api
+        from graphrag.cli import query as cli_query
+
+        config = SimpleNamespace(
+            drift_search=SimpleNamespace(completion_model_id="drift"),
+            get_completion_model_config=lambda _model_id: SimpleNamespace(model="gpt-4o-mini", call_args={}),
+        )
+        engine = SimpleNamespace(model=FakeCompletion(), callbacks=[])
+        response_state = {
+            "nodes": [
+                {"query": "question", "answer": "primer", "score": None, "id": 0,
+                 "metadata": {"context_data": {"sources": "large"}}},
+                {"query": "follow-up", "answer": "data does not specify X", "score": 0.5, "id": 1, "metadata": {}},
+                {"query": "unanswered", "answer": None, "score": None, "id": 2, "metadata": {}},
+            ],
+            "edges": [{"source": 0, "target": 1, "weight": 1.0}, {"source": 0, "target": 2, "weight": 1.0}],
+        }
+
+        def fake_cli_run(**_kwargs):
+            created = query_api.get_drift_search_engine(config=config)
+            context = {"sources": pd.DataFrame([{"id": "1", "text": "1"}])}
+            for callback in created.callbacks:
+                callback.on_context(context)
+                callback.on_reduce_response_start(response_state)
+            return "answer", context
+
+        with (
+            patch.object(query_api, "get_drift_search_engine", lambda *, config: engine),
+            patch.object(cli_query, "run_drift_search", fake_cli_run),
+        ):
+            _answer, context = run_drift_search(root_dir="unused", query="question")
+
+        self.assertEqual(context["drift_intermediate_answers"], [
+            {"id": 0, "parent_ids": [], "query": "question", "answer": "primer", "score": None},
+            {"id": 1, "parent_ids": [0], "query": "follow-up", "answer": "data does not specify X", "score": 0.5},
+            {"id": 2, "parent_ids": [0], "query": "unanswered", "answer": None, "score": None},
+        ])
+        # The record keeps the answers as generated; the reduce step gets them cleaned.
+        self.assertEqual([node["answer"] for node in response_state["nodes"]], ["primer", None, None])
+        self.assertEqual(context["drift_reduce_filter"]["dropped_ids"], [1])
+
+    def test_reduce_filter_can_be_turned_off(self):
+        from automotive_graphrag.drift_compat import LocalContextCollector
+
+        state = {"nodes": [{"id": 0, "answer": "應檢查間歇性故障並參照 GI-47。"},
+                           {"id": 1, "answer": "提供的資料未說明 P2814 的下一步。"}], "edges": []}
+        collector = LocalContextCollector()
+        with patch.dict(os.environ, {"DRIFT_REDUCE_FILTER": "0"}):
+            collector.on_reduce_response_start(state)
+        self.assertEqual(state["nodes"][1]["answer"], "提供的資料未說明 P2814 的下一步。")
+        self.assertEqual(collector.reduce_filter, {})
+        self.assertEqual(len(collector.intermediate_answers), 2)
+
+    def test_intermediate_answers_ignore_malformed_state(self):
+        self.assertEqual(intermediate_answers("text"), [])
+        self.assertEqual(intermediate_answers({"nodes": ["bad", {"id": 3}], "edges": ["bad"]}), [
+            {"id": 3, "parent_ids": [], "query": None, "answer": None, "score": None},
+        ])
 
     def test_drift_entrypoint_restores_process_working_directory(self):
         from graphrag.api import query as query_api

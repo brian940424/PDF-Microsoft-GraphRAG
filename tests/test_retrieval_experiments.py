@@ -43,6 +43,27 @@ from automotive_graphrag.source_metadata import SourceMetadata
 from automotive_graphrag.strategy_routing import AnswerCheck, NOT_FOUND_ANSWER, StrategyDecision
 
 
+# The fake query returns this answer, so both questions are judged correct unless a test changes it.
+EXPECTED_ANSWER = "先確認設備已關閉，準備指定工具，並依序完成安全檢查。"
+
+
+def _question(number, question, pages, **design):
+    sources = [{"document_name": "manual.pdf", "pages": pages}]
+    return {
+        "number": number, "question": question, "expected_answer": EXPECTED_ANSWER,
+        "question_sources": sources, "answer_sources": sources, **design,
+    }
+
+
+QUESTION_SET = {
+    "questions": [
+        _question(1, "如何進行色彩基準線調整？", [330], design_strategy="basic", answer_scope="single_page"),
+        # No answer_scope: it is inferred as cross_page from the two pages.
+        _question(2, "如何將文件掃描至電腦？", [173, 174], design_strategy="basic"),
+    ]
+}
+
+
 class FakeJudge:
     def __init__(self, lenient_result: bool | None = None, extra_content_error: bool = False):
         self.calls = []
@@ -89,7 +110,7 @@ class RetrievalExperimentTests(unittest.TestCase):
 
         def query(project_id, question, method, model, response_type, reasoning_effort):
             self.calls.append((project_id, question, method, model, response_type, reasoning_effort))
-            return "先確認設備已關閉，準備指定工具，並依序完成安全檢查。", {}
+            return EXPECTED_ANSWER, {}
 
         self.service = RetrievalExperimentService(
             self.projects,
@@ -99,8 +120,7 @@ class RetrievalExperimentTests(unittest.TestCase):
             query_function=query,
         )
         self.question_file = self.root / "questions.json"
-        example = Path(__file__).parents[1] / "docs" / "06_題目集範例.json"
-        self.question_file.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        self.question_file.write_text(json.dumps(QUESTION_SET, ensure_ascii=False), encoding="utf-8")
 
     def test_judge_model_must_be_in_the_saved_model_list(self):
         service = RetrievalExperimentService(

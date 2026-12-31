@@ -9,6 +9,7 @@ import json
 import math
 import os
 import queue
+import shutil
 import threading
 import time
 from dataclasses import asdict, replace
@@ -64,6 +65,7 @@ from .query_graph import GRAPH_EVIDENCE_JUMP_JS, build_query_graph, graph_sectio
 from .query_cache import QueryResultCache
 from .semantic_query_cache import read_project_mode, semantic_config, write_project_mode
 from .ui_styles import BASE_CSS
+from .evaluation_history import answer_model_summary, history_directory
 from .evidence_pages import evidence_page_view
 from .graph_index_cache import GraphIndexManager
 from .question_generation import GeneratedQuestion, QuestionGenerationService
@@ -1834,6 +1836,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         elif retrieval_error:
             items.append(f"- **Retrieval：** {retrieval_error}")
         models = [f"生題 {generation_model}"] if generation_model and generation_model != "—" else []
+        # The recorded model, not the one now selected on the page, which may have changed since.
+        answer_model = answer_model_summary(question_set.questions) or answer_model
         if answer_model:
             models.append(f"回答 {answer_model}")
         cost_line = autoqa_cost_line(question_set)
@@ -2136,6 +2140,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             runs = store.path_for(project_id) / "runs"
             for name in (f"automatic-evaluation-{question_set_id}.json", f"retrieval-evaluation-{question_set_id}.json"):
                 (runs / name).unlink(missing_ok=True)
+            history = history_directory(store.path_for(project_id), question_set_id)
+            if history.is_dir():
+                shutil.rmtree(history)
         except (ProjectError, OSError) as exc:
             return f"❌ 刪除題目集失敗：{exc}", *unchanged, False
         _message, *view = automatic_qa_saved_view(project_id)
@@ -6398,7 +6405,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             outputs=autoqa_delete_question_set_confirmation,
             js=(
                 "(id) => !id || confirm("
-                "'確定要刪除目前選取的題目集，以及它的回答與評測紀錄嗎？此動作無法復原。')"
+                "'確定要刪除目前選取的題目集，以及它的回答與所有評測紀錄（含歷次跑次）嗎？此動作無法復原。')"
             ),
         ).then(
             delete_autoqa_question_set,
