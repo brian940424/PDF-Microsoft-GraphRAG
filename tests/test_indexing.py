@@ -177,6 +177,24 @@ class IndexingServiceTests(unittest.TestCase):
         (graph_input / "input.jsonl").write_text(json.dumps({**legacy[0], "text": "other"}) + "\n", encoding="utf-8")
         self.assertTrue(IndexingService.input_needs_rebuild(project_path))
 
+    def test_graph_input_built_with_the_previous_context_format_is_not_stale(self) -> None:
+        project_path = self.store.path_for("L33-SM3E")
+        records = [{
+            "id": "p1", "title": "T", "text": "BRAKE PEDAL\nInspection\nINFOID:1\nBody.\nRevision: July 2013",
+            "document_id": "BR.pdf", "page": 1, "block_id": "b01", "section_id": "BR", "section_name": "BR",
+            "section_path": "BR", "sectioning_version": SECTIONING_FORMAT_VERSION,
+        }]
+        (project_path / "processed" / "input.jsonl").write_text(json.dumps(records[0]) + "\n", encoding="utf-8")
+        graph_input = project_path / "graphrag" / "input"
+        graph_input.mkdir(parents=True)
+        old = IndexingService.graph_input_records(records, version=3)
+        self.assertNotEqual(old[0]["text"], IndexingService.graph_input_records(records)[0]["text"])
+        (graph_input / "input.jsonl").write_text(json.dumps(old[0]) + "\n", encoding="utf-8")
+        self.assertFalse(IndexingService.input_needs_rebuild(project_path))
+
+        (graph_input / "input.jsonl").write_text(json.dumps({**old[0], "text": "other"}) + "\n", encoding="utf-8")
+        self.assertTrue(IndexingService.input_needs_rebuild(project_path))
+
     def test_sync_input_limits_continuation_merge_to_two_pages(self) -> None:
         project_path = self.store.path_for("L33-SM3E")
         graph_root = project_path / "graphrag"

@@ -3,6 +3,10 @@ import unittest
 from pathlib import Path
 
 from automotive_graphrag.graph_extraction import (
+    COMMUNITY_REPORT_PROMPT,
+    COMMUNITY_REPORT_PROMPT_PATH,
+    SUMMARIZE_DESCRIPTIONS_PROMPT,
+    SUMMARIZE_PROMPT_PATH,
     ENTITY_TYPES,
     EXTRACT_GRAPH_PROMPT,
     GRAPH_EXTRACTION_PROMPT_PATH,
@@ -21,6 +25,29 @@ class GraphExtractionTests(unittest.TestCase):
     def test_prompt_asks_for_part_names_without_action_suffixes(self) -> None:
         self.assertIn("write STEERING SWITCH, not STEERING SWITCH REPLACEMENT", EXTRACT_GRAPH_PROMPT)
         self.assertIn("Every passage that contains manual content has at least one entity", EXTRACT_GRAPH_PROMPT)
+
+    def test_prompts_keep_variants_and_drop_the_organization_template(self) -> None:
+        summary = SUMMARIZE_DESCRIPTIONS_PROMPT.format(max_length=500, entity_name="ECM", description_list="[]")
+        report = COMMUNITY_REPORT_PROMPT.format(max_report_length=2000, input_text="Entities")
+        for prompt in (EXTRACT_GRAPH_PROMPT, summary, report):
+            self.assertIn("VQ35DE", prompt)
+        self.assertNotIn("IMPACT SEVERITY", report)
+        for key in ("title", "summary", "rating", "rating_explanation", "findings", "explanation"):
+            self.assertIn(f'"{key}"', report)
+        self.assertIn('ends with "> CONTENTS"', EXTRACT_GRAPH_PROMPT)
+
+    def test_configure_points_summaries_and_reports_at_manual_prompts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = {"community_reports": {"max_length": 2000, "text_prompt": "prompts/community_report_text.txt"}}
+            configure_graph_extraction(settings, root)
+            for section, key, path, content in (
+                ("summarize_descriptions", "prompt", SUMMARIZE_PROMPT_PATH, SUMMARIZE_DESCRIPTIONS_PROMPT),
+                ("community_reports", "graph_prompt", COMMUNITY_REPORT_PROMPT_PATH, COMMUNITY_REPORT_PROMPT),
+            ):
+                self.assertEqual(Path(settings[section][key]), (root / path).resolve())
+                self.assertEqual((root / path).read_text(encoding="utf-8"), content)
+            self.assertEqual(settings["community_reports"]["max_length"], 2000)
 
     def test_configure_writes_prompt_and_overrides_default_entity_types(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
