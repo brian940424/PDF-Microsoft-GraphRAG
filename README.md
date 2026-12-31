@@ -196,6 +196,7 @@ CF_ACCESS_CLIENT_SECRET=your-cloudflare-access-client-secret
 | 變數 | 預設值 | 用途 |
 |---|---:|---|
 | `GRAPHRAG_ENABLE_QUERY_CACHE` | `true` | 磁碟回答快取總開關。設 `false`／`0`／`no`／`off` 時 exact 與 semantic 結果快取都不會執行。 |
+| `BASIC_FOLLOW_UP` | 關閉 | 設為 `1` 時，「自動」策略在 Basic 只答出一部分時，針對缺少的部分補搜一次再重答，並把 DRIFT 移到最後（F-52，試驗中）。 |
 | `GRAPHRAG_QUERY_CACHE_TTL_SECONDS` | `2592000`（30 天） | 每專案 SQLite exact／semantic entries 的存活秒數。 |
 | `GRAPHRAG_QUERY_CACHE_MAX_BYTES` | `524288000`（500 MiB） | 每專案 exact 與 semantic entries 共用的容量上限；超限時淘汰較舊／較少使用的項目。 |
 | `GRAPHRAG_ENABLE_INDEX_CACHE` | `true` | 程序內 GraphRAG 索引快取開關；與回答快取分開控制。 |
