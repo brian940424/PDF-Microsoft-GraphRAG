@@ -25,6 +25,7 @@ import yaml
 
 from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .query_worker_pool import QueryWorkerPool, WorkerDied, pool_enabled
+from .chapter_kinds import CHAPTER_KIND_VERSION
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .adjacent_passages import ADJACENT_PASSAGES_VERSION
 from .manual_scope import MANUAL_SCOPE_VERSION
@@ -255,7 +256,7 @@ class QueryService:
                     "local_ranking_version": LOCAL_RANKING_VERSION,
                     "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
                     "manual_scope_version": MANUAL_SCOPE_VERSION,
-                    "entity_citation_version": ENTITY_CITATION_VERSION,
+                    "entity_citation_version": ENTITY_CITATION_VERSION, "chapter_kind_version": CHAPTER_KIND_VERSION,
                     **global_prefilter_scope,
                 },
                 "normalized_query": normalize_query(prompt),
@@ -308,7 +309,7 @@ class QueryService:
                     "local_ranking_version": LOCAL_RANKING_VERSION,
                     "adjacent_passages_version": ADJACENT_PASSAGES_VERSION,
                     "manual_scope_version": MANUAL_SCOPE_VERSION,
-                    "entity_citation_version": ENTITY_CITATION_VERSION,
+                    "entity_citation_version": ENTITY_CITATION_VERSION, "chapter_kind_version": CHAPTER_KIND_VERSION,
                     "strategy_params": dict(global_prefilter_scope), "portal_defaults": portal_defaults,
                     "safety_filter_version": 1,
                 }
