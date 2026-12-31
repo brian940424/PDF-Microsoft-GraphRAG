@@ -60,7 +60,7 @@ from .project_archive import export_project as build_project_archive
 from .project_archive import import_project as restore_project_archive
 from .projects import ProjectError, ProjectStore
 from .querying import QueryService
-from .query_graph import build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
+from .query_graph import GRAPH_EVIDENCE_JUMP_JS, build_query_graph, graph_section_visible, query_graph_iframe, static_paths as query_graph_static_paths
 from .query_cache import QueryResultCache
 from .semantic_query_cache import read_project_mode, semantic_config, write_project_mode
 from .ui_styles import BASE_CSS
@@ -6918,7 +6918,9 @@ def main() -> None:
     app = create_app()
     # Built after the UI, so the background imports do not race the UI's own imports.
     start_query_preload()
-    app.queue(default_concurrency_limit=1).launch(js=INDEXING_LOG_AUTOSCROLL_JS, css=APP_CSS)
+    app.queue(default_concurrency_limit=1).launch(
+        js=f"() => {{ ({INDEXING_LOG_AUTOSCROLL_JS})(); ({GRAPH_EVIDENCE_JUMP_JS})(); }}", css=APP_CSS,
+    )
 
 
 if __name__ == "__main__":

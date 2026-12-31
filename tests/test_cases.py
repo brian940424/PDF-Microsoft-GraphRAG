@@ -175,7 +175,7 @@ class CaseServiceTests(unittest.TestCase):
         self.assertIn("前台使用者預設查詢設定（依專案）", admin_labels)
         self.assertIn("預設搜尋策略", admin_labels)
         self.assertIn("預設回答模型", admin_labels)
-        self.assertIn("預設推理深度", admin_labels)
+        self.assertIn("預設推理深度（僅支援推理深度的模型）", admin_labels)
         self.assertIn("預設回答格式", admin_labels)
         portal_defaults_section = next(
             component.get_config()
