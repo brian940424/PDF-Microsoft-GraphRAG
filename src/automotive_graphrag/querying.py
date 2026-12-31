@@ -469,10 +469,12 @@ class QueryService:
                 command = query_command("basic", retrieval_query)
                 command[-1:-1] = [
                     "--retrieval-query", queries[0],
-                    "--follow-up", json.dumps({"queries": queries, "source_ids": source_ids}, ensure_ascii=False),
+                    "--follow-up", json.dumps(
+                        {"queries": queries, "source_ids": source_ids, "answer": outcome.answer}, ensure_ascii=False,
+                    ),
                 ]
                 searched.append("basic")
-                return search("basic", command)
+                return dataclass_replace(search("basic", command), queries=tuple(queries))
 
             decision = self.router.route(prompt, selected_model, api_base_url, api_key, applied_effort)
             llm_calls.extend(decision.llm_calls)

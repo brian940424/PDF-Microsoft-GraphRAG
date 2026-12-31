@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable
 from .answer_extraction import needs_two_stage
 from .answer_prompts import INSUFFICIENT_DATA_PHRASE, INSUFFICIENT_DATA_PHRASE_EN
 from .connections import chat_completion_api_params, extract_json_object, llm_request_headers
+from .drift_reduce_filter import strip_remarks
 from .evaluation.source_scoring import citation_blocks, cited_text_unit_ids
 from .evidence import EvidenceService
 from .llm_usage import ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, ROUTING_STAGE, call_record
@@ -114,6 +115,8 @@ class SearchOutcome:
     section_titles: tuple[str, ...] = ()
     # Document and page of each retrieved passage, in context order, for the attempt record (F-52).
     evidence_pages: tuple[dict[str, Any], ...] = ()
+    # What a follow-up search looked for (F-52).
+    queries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,12 +364,15 @@ def search_with_fallback(
 
     ``follow_up``, when given, runs once after Basic answers only part of the question or none of it.
     Its outcome is judged like another Basic attempt, before the next method; None skips it (F-52).
+    It also runs when the check accepts an answer that itself says something is not in the data; that
+    answer is then kept unless the follow-up finds a full one, so no further method runs.
     """
     named_terms = tuple(named_terms)
     attempts: list[dict[str, Any]] = []
     answered: list[str] = []
     partials: list[tuple[str, SearchOutcome, AnswerCheck]] = []
     last_failure: SearchOutcome | None = None
+    accepted: tuple[SearchOutcome, AnswerCheck] | None = None
     pending: list[tuple[str, tuple[SearchOutcome, AnswerCheck] | None]] = [
         (method, None) for method in decision.attempt_order
     ]
@@ -378,6 +384,8 @@ def search_with_fallback(
         else:
             followed = follow_up(*unfinished) if follow_up is not None else None
             if followed is None:
+                if accepted is not None:
+                    return FallbackResult(method, accepted[0], True, decision.reason, tuple(attempts))
                 continue
             outcome = followed
         verdict: AnswerCheck | None = None
@@ -403,10 +411,20 @@ def search_with_fallback(
                 verdict = AnswerCheck(True, "檢索到與題目功能名稱相符的小節標題")
             else:
                 verdict = _insufficient_as_partial(outcome.answer, check(outcome.answer))
+            if follow_up is not None and method == "basic" and unfinished is None and verdict.found:
+                remarks = strip_remarks(outcome.answer)[1]
+                if remarks:
+                    accepted = (outcome, verdict)
+                    verdict = replace(
+                        verdict, found=False, partial=True, answered_parts=max(verdict.answered_parts, 1),
+                        missing="；".join(remarks), reason=f"{verdict.reason}（回答表示部分內容資料未說明，補搜一次）",
+                    )
             status = "found" if verdict.found else "partial" if verdict.partial else "not_found"
             detail = verdict.reason
             answered.append(method)
             if status == "partial":
+                if unfinished is not None and partials and partials[-1][2].answered_parts <= verdict.answered_parts:
+                    partials.pop()  # the follow-up read the same passages and more
                 partials.append((method, outcome, verdict))
         attempt: dict[str, Any] = {
             "method": method, "status": status, "detail": detail,
@@ -420,6 +438,7 @@ def search_with_fallback(
                 attempt["missing"] = verdict.missing
         if unfinished is not None:
             attempt["follow_up"] = True
+            attempt["queries"] = list(outcome.queries)
         elif follow_up is not None and method == "basic" and verdict is not None and not verdict.found:
             pending.insert(0, (method, (outcome, verdict)))
         attempts.append(attempt)
@@ -429,6 +448,8 @@ def search_with_fallback(
                 f"（{earlier}，改用 {METHOD_LABELS[method]} 找到答案）" if earlier else ""
             )
             return FallbackResult(method, outcome, True, reason, tuple(attempts))
+        if unfinished is not None and accepted is not None:
+            return FallbackResult(method, accepted[0], True, decision.reason, tuple(attempts))
     if partials:
         method, outcome, verdict = max(partials, key=lambda item: item[2].answered_parts)
         note = PARTIAL_ANSWER_NOTE.format(missing=verdict.missing or "題目其餘部分")

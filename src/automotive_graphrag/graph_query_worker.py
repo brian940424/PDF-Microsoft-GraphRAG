@@ -299,7 +299,7 @@ def _execute_graph_query(
                         result, merge_report = merge_follow_up(
                             result, [str(item) for item in follow_up.get("source_ids", [])],
                             [str(item) for item in follow_up.get("queries", [])][1:],
-                            retrieval, root_dir, preloaded_text_units,
+                            retrieval, root_dir, preloaded_text_units, str(follow_up.get("answer", "")),
                         )
                     except Exception as exc:  # merging must never block an answer
                         merge_report = {"error": str(exc)}
