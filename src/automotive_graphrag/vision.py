@@ -66,7 +66,8 @@ Follow these rules strictly:
 6. For component-location diagrams with numbered or lettered callouts, match each marker to the legend entry with the same label. Preserve view and removal qualifiers from the legend, and describe a component by its identified vehicle assembly and stated view rather than guessing from nearby controls or its apparent position in the illustration. If the marker-to-component mapping is unclear, say so.
 7. Copy measurements and units exactly as printed. If a value and its parenthetical unit conversion appear inconsistent, transcribe both as shown and explicitly flag the apparent inconsistency; do not silently correct, swap, or reassign either value.
 8. Add content items in visual top-to-bottom order. Each item must have a type of text, table, or diagram and a string data field.
-9. Return exactly one valid JSON object and no Markdown fences or explanation."""
+9. Return exactly one valid JSON object and no Markdown fences or explanation.
+10. An arrow glyph printed as an icon inside a sentence or legend (for example "in direction shown (←)", "Remove bolts (←)", or "⇦ : Front") only names which arrow style in the figure is meant. Manuals print this icon pointing the same way everywhere, so it says nothing about the real direction. Transcribe the icon as [filled arrow], [outlined arrow], or a similar bracketed style name that contains no direction word (not "left-pointing arrow"), never as a directional character. State the direction of each arrow in a figure only from where its arrowhead points in that figure (for example right, down, upper left, or inward toward the part), and check every arrow separately. When a legend says an arrow means the front (or another side) of the vehicle or engine, that side is where the matching arrow points in the figure, not where the legend icon points. Keep arrow characters that show a sequence or path between items, such as "A → B"."""
 
 # Characters that differ between Traditional and Simplified Chinese, in pairs.
 _TRADITIONAL_CHARS = set("這個們來時為說國後發會對過還沒樣經開關門問間見話讓認請設車機長東書業電動網線圖頁點擊選單裝")
@@ -181,7 +182,7 @@ def system_prompt(language: str | None = None) -> str:
     if not language:
         return SYSTEM_PROMPT
     return (
-        f"{SYSTEM_PROMPT}\n7. This document is written in {language}. Write every diagram "
+        f"{SYSTEM_PROMPT}\n11. This document is written in {language}. Write every diagram "
         f"description in {language}, even when the page contains only figure labels; "
         "never switch to another language or script."
     )

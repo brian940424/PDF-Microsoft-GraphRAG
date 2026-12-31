@@ -22,6 +22,7 @@ from automotive_graphrag.vision import (
     detect_document_language,
     page_needs_vision,
     serialize_result,
+    system_prompt,
 )
 
 
@@ -368,6 +369,14 @@ class AnalyzePageTests(unittest.TestCase):
 
 
 class HelperTests(unittest.TestCase):
+    def test_prompt_separates_arrow_icons_from_figure_directions(self) -> None:
+        # Manuals print the inline icon pointing left everywhere (F-11: AV p.203 read "left" for "right").
+        prompt = system_prompt("English")
+        self.assertIn("[filled arrow]", prompt)
+        self.assertIn("only from where its arrowhead points in that figure", prompt)
+        numbers = [int(line.split(".")[0]) for line in prompt.splitlines() if line.split(".")[0].isdigit()]
+        self.assertEqual(numbers, list(range(1, 12)))
+
     def test_detect_document_language(self) -> None:
         self.assertEqual(detect_document_language(["這個車門開關的說明" * 3]), "Traditional Chinese")
         self.assertEqual(detect_document_language(["这个车门开关的说明" * 3]), "Simplified Chinese")
