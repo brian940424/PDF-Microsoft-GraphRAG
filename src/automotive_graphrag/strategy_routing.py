@@ -18,7 +18,7 @@ from .evaluation.source_scoring import citation_blocks, cited_text_unit_ids
 from .evidence import EvidenceService
 from .llm_usage import ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, ROUTING_STAGE, call_record
 from .projects import ProjectError
-from .query_translation import REWRITE_PROMPT, TRANSLATE_SENTENCES_PROMPT
+from .query_translation import FOLLOW_UP_PROMPT, REWRITE_PROMPT, TRANSLATE_SENTENCES_PROMPT
 
 
 ROUTABLE_METHODS = ("local", "global", "drift", "basic")
@@ -193,6 +193,24 @@ class StrategyRouter:
             return None, tuple(calls)
         return " ".join(query.split()), tuple(calls)
 
+    def follow_up_queries(
+        self, question: str, answer: str, missing: str, excerpt: str, model: str, api_base_url: str,
+        api_key: str | None, reasoning_effort: str | None = None,
+    ) -> tuple[list[str], tuple[dict[str, Any], ...]]:
+        """Return one or two retrieval queries for the unanswered part; empty when that fails."""
+        if not api_key:
+            return [], ()
+        calls: list[dict[str, Any]] = []
+        try:
+            prompt = FOLLOW_UP_PROMPT.format(excerpt=excerpt, question=question, answer=answer, missing=missing)
+            response = self._ask(prompt, model, api_base_url, api_key, reasoning_effort, QUERY_REWRITE_STAGE, calls)
+        except ProjectError:
+            return [], tuple(calls)
+        queries = response.get("queries") if isinstance(response, dict) else None
+        if not isinstance(queries, list):
+            return [], tuple(calls)
+        return [" ".join(item.split()) for item in queries if isinstance(item, str) and item.strip()][:2], tuple(calls)
+
     def translate_sentences(
         self, sentences: list[str], excerpt: str, model: str, api_base_url: str, api_key: str | None,
         reasoning_effort: str | None = "low",
@@ -331,6 +349,7 @@ def search_with_fallback(
     check: Callable[[str], AnswerCheck],
     question: str = "",
     named_terms: Iterable[str] = (),
+    follow_up: Callable[[SearchOutcome, AnswerCheck], SearchOutcome | None] | None = None,
 ) -> FallbackResult:
     """Try each method in ranked order once and stop at the first one that finds an answer.
 
@@ -339,15 +358,28 @@ def search_with_fallback(
 
     ``named_terms`` are codes the question names (``question_identifiers``). A Local context that
     lacks at least half of them matched other entities, so its answer is not trusted (F-69).
+
+    ``follow_up``, when given, runs once after Basic answers only part of the question or none of it.
+    Its outcome is judged like another Basic attempt, before the next method; None skips it (F-52).
     """
     named_terms = tuple(named_terms)
     attempts: list[dict[str, Any]] = []
     answered: list[str] = []
     partials: list[tuple[str, SearchOutcome, AnswerCheck]] = []
     last_failure: SearchOutcome | None = None
-    for method in decision.attempt_order:
+    pending: list[tuple[str, tuple[SearchOutcome, AnswerCheck] | None]] = [
+        (method, None) for method in decision.attempt_order
+    ]
+    while pending:
+        method, unfinished = pending.pop(0)
         started = time.monotonic()
-        outcome = search(method)
+        if unfinished is None:
+            outcome = search(method)
+        else:
+            followed = follow_up(*unfinished) if follow_up is not None else None
+            if followed is None:
+                continue
+            outcome = followed
         verdict: AnswerCheck | None = None
         if outcome.error or not outcome.answer.strip():
             status, detail = "failed", outcome.error or "GraphRAG 未回傳回答"
@@ -362,7 +394,7 @@ def search_with_fallback(
             answered.append(method)
         else:
             unsupported = _unsupported_answer_reason(method, outcome)
-            title_match = not unsupported and method != "drift" and any(
+            title_match = not unsupported and unfinished is None and method != "drift" and any(
                 _section_title_matches(question, title) for title in outcome.section_titles
             )
             if unsupported:
@@ -386,6 +418,10 @@ def search_with_fallback(
             attempt["answered_parts"] = verdict.answered_parts
             if verdict.missing:
                 attempt["missing"] = verdict.missing
+        if unfinished is not None:
+            attempt["follow_up"] = True
+        elif follow_up is not None and method == "basic" and verdict is not None and not verdict.found:
+            pending.insert(0, (method, (outcome, verdict)))
         attempts.append(attempt)
         if status == "found":
             earlier = _attempt_summary(attempts[:-1])
@@ -527,4 +563,4 @@ def _unsupported_answer_reason(method: str, outcome: SearchOutcome) -> str:
 
 def _attempt_summary(attempts: list[dict[str, Any]]) -> str:
     wording = {"not_found": "未找到答案", "partial": "只找到部分答案", "failed": "查詢失敗"}
-    return "、".join(f"{METHOD_LABELS[item['method']]} {wording[item['status']]}" for item in attempts)
+    return "、".join(f"{METHOD_LABELS[item['method']]}{' 補搜' if item.get('follow_up') else ''} {wording[item['status']]}" for item in attempts)

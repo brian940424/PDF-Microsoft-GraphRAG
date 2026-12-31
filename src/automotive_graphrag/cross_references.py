@@ -53,7 +53,7 @@ def capture_basic_retrieval(capture: dict[str, Any]) -> None:
         if not vector:
             return []
         results = self.similarity_search_by_vector(query_embedding=vector, k=k, **kwargs)
-        capture.update(store=self, vector=list(vector), results=results)
+        capture.update(store=self, vector=list(vector), results=results, embedder=text_embedder)
         return results
 
     similarity_search_by_text._capture_patch = True  # type: ignore[attr-defined]

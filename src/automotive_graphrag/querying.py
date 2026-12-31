@@ -33,6 +33,7 @@ from .agentic_search import AgenticSearch
 from .duplicate_passages import with_duplicate_citations
 from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
 from .evidence import Evidence, EvidenceService
+from .follow_up_search import FOLLOW_UP_VERSION, drift_last, follow_up_enabled
 from .llm_usage import (
     ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, SEARCH_STAGE, tag_calls, usage_metadata,
 )
@@ -43,7 +44,7 @@ from .global_rewrite import GLOBAL_SOURCE_REWRITE_VERSION
 from .local_ranking import LOCAL_RANKING_VERSION, configure_local_context
 from .query_translation import document_language_sample, needs_rewrite
 from .strategy_routing import (
-    SearchOutcome, StrategyRouter, context_source_count, evidence_page_records, question_identifiers,
+    AnswerCheck, SearchOutcome, StrategyRouter, context_source_count, evidence_page_records, question_identifiers,
     search_with_fallback,
 )
 from .query_cache import QueryResultCache, index_signature, normalize_query
@@ -235,6 +236,10 @@ class QueryService:
             {} if normalized_method in REWRITTEN_QUERY_METHODS | {"drift"}
             else {"global_report_prefilter": prefilter_signature(), "global_source_rewrite": GLOBAL_SOURCE_REWRITE_VERSION}
         )
+        # Only Auto follows up; the entry is absent when off, so existing cached answers stay valid.
+        use_follow_up = normalized_method == AUTO_METHOD and follow_up_enabled()
+        if use_follow_up:
+            global_prefilter_scope["basic_follow_up"] = FOLLOW_UP_VERSION
         if cache is not None:
             cache_key = cache.make_key({
                 "project_id": project_id,
@@ -411,9 +416,9 @@ class QueryService:
             api_base_url = self.connection_settings.get_api_base_url()
             api_key = self.connection_settings.get_api_key(project_id)
 
-            def search(search_method: str) -> SearchOutcome:
+            def search(search_method: str, command: list[str] | None = None) -> SearchOutcome:
                 try:
-                    execution = run_query(query_command(search_method, retrieval_query, rewrite=True))
+                    execution = run_query(command or query_command(search_method, retrieval_query, rewrite=True))
                 except ProjectError as exc:
                     return SearchOutcome("", str(exc), QueryExecution(1, "", str(exc)))
                 if execution.returncode != 0:
@@ -447,10 +452,35 @@ class QueryService:
                 llm_calls.extend(tag_calls(verdict.llm_calls, ANSWER_CHECK_STAGE, searched[-1] if searched else None))
                 return verdict
 
+            def follow_up(outcome: SearchOutcome, verdict: AnswerCheck) -> SearchOutcome | None:
+                """Search for the part Basic left out and answer again with both searches' passages (F-52)."""
+                context_value = getattr(outcome.payload, "context", None) or {}
+                source_ids = [str(item["id"]) for item in context_value.get("sources") or [] if item.get("id") is not None]
+                if not source_ids:
+                    return None
+                _, excerpt = document_language_sample(graph_root, (index_dataframes or {}).get("text_units"))
+                queries, calls = self.router.follow_up_queries(
+                    prompt, outcome.answer, verdict.missing or verdict.reason, excerpt,
+                    selected_model, api_base_url, api_key, applied_effort,
+                )
+                llm_calls.extend(tag_calls(calls, QUERY_REWRITE_STAGE, "basic"))
+                if not queries:
+                    return None
+                command = query_command("basic", retrieval_query)
+                command[-1:-1] = [
+                    "--retrieval-query", queries[0],
+                    "--follow-up", json.dumps({"queries": queries, "source_ids": source_ids}, ensure_ascii=False),
+                ]
+                searched.append("basic")
+                return search("basic", command)
+
             decision = self.router.route(prompt, selected_model, api_base_url, api_key, applied_effort)
             llm_calls.extend(decision.llm_calls)
+            if use_follow_up:
+                decision = drift_last(decision)
             fallback = search_with_fallback(
                 decision, search_and_track, check, named_terms=question_identifiers(prompt),
+                follow_up=follow_up if use_follow_up else None,
             )
             normalized_method, routing_reason = fallback.method, fallback.reason
             execution_metadata["strategy_attempts"] = list(fallback.attempts)
@@ -712,6 +742,7 @@ class QueryService:
         retrieval_query = (
             command[command.index("--retrieval-query") + 1] if "--retrieval-query" in command else None
         )
+        follow_up = json.loads(command[command.index("--follow-up") + 1]) if "--follow-up" in command else None
         model = ""
         settings_path = root / "settings.yaml"
         try:
@@ -739,6 +770,7 @@ class QueryService:
                 "model": model,
                 "response_type": response_type,
                 "retrieval_query": retrieval_query,
+                **({"follow_up": follow_up} if follow_up else {}),
             },
             ensure_ascii=False,
         )

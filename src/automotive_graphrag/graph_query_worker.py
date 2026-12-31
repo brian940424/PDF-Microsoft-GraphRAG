@@ -15,6 +15,7 @@ from typing import Any
 from .adjacent_passages import add_following_passages
 from .answer_extraction import install_two_stage_basic, reset_two_stage_basic
 from .cross_references import capture_basic_retrieval, follow_references, reset_capture_basic_retrieval
+from .follow_up_search import merge_follow_up
 from .global_prefilter import DEFAULT_GLOBAL_REPORT_TOP_N, prefilter_reports
 from .global_rewrite import rewrite_global_answer
 from .global_reports import community_manual_pages, keep_cited_reports, label_reports
@@ -163,6 +164,7 @@ def _execute_graph_query(
     adjacent_report: dict[str, Any] = {}
     manual_scope_report: dict[str, Any] = {}
     drift_passage_report: dict[str, Any] = {}
+    follow_up_report: dict[str, Any] = {}
     local_ranking_report: dict[str, Any] = {}
     install_litellm_recorder(llm_calls)
     original_resolver = cli_query._resolve_output_files
@@ -288,7 +290,20 @@ def _execute_graph_query(
             capture_basic_retrieval(retrieval)
             preloaded_text_units = preloaded_dataframes.get("text_units") if preloaded_dataframes is not None else None
 
+            follow_up = payload.get("follow_up") or {}
+
             def select_variants(query: str, result: Any) -> Any:
+                if follow_up:
+                    try:
+                        # First, so the steps below treat both searches' passages alike (F-52).
+                        result, merge_report = merge_follow_up(
+                            result, [str(item) for item in follow_up.get("source_ids", [])],
+                            [str(item) for item in follow_up.get("queries", [])][1:],
+                            retrieval, root_dir, preloaded_text_units,
+                        )
+                    except Exception as exc:  # merging must never block an answer
+                        merge_report = {"error": str(exc)}
+                    follow_up_report.update({"queries": follow_up.get("queries", []), **merge_report})
                 try:
                     result, reference_report = follow_references(result, retrieval, root_dir, preloaded_text_units)
                 except Exception as exc:  # following references must never block an answer
@@ -377,6 +392,8 @@ def _execute_graph_query(
         serialized["drift_passages"] = summarize(drift_passage_report)
     if manual_scope_report and isinstance(serialized, dict):
         serialized["manual_scope"] = manual_scope_report
+    if follow_up_report and isinstance(serialized, dict):
+        serialized["follow_up"] = follow_up_report
     if adjacent_report and isinstance(serialized, dict):
         serialized["adjacent_passages"] = adjacent_report
     if local_ranking_report and isinstance(serialized, dict):
