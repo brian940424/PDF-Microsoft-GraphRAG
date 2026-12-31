@@ -35,6 +35,7 @@ from .duplicate_passages import with_duplicate_citations
 from .entity_citations import ENTITY_CITATION_VERSION, with_entity_citations
 from .evidence import Evidence, EvidenceService
 from .follow_up_search import FOLLOW_UP_VERSION, drift_last, follow_up_enabled
+from .keyword_ranking import KEYWORD_RANKING_VERSION, keyword_ranking_enabled
 from .llm_usage import (
     ANSWER_CHECK_STAGE, CITATION_TRANSLATION_STAGE, QUERY_REWRITE_STAGE, SEARCH_STAGE, tag_calls, usage_metadata,
 )
@@ -241,6 +242,8 @@ class QueryService:
         use_follow_up = normalized_method == AUTO_METHOD and follow_up_enabled()
         if use_follow_up:
             global_prefilter_scope["basic_follow_up"] = FOLLOW_UP_VERSION
+        if normalized_method not in {"local", "global", "drift"} and keyword_ranking_enabled():
+            global_prefilter_scope["basic_keyword_ranking"] = KEYWORD_RANKING_VERSION
         if cache is not None:
             cache_key = cache.make_key({
                 "project_id": project_id,

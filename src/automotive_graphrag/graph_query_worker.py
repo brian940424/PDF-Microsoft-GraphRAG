@@ -20,6 +20,7 @@ from .global_prefilter import DEFAULT_GLOBAL_REPORT_TOP_N, prefilter_reports
 from .global_rewrite import rewrite_global_answer
 from .global_reports import community_manual_pages, keep_cited_reports, label_reports
 from .global_sources import ground_global_answer
+from .keyword_ranking import fuse_results, keyword_index, keyword_ranking_enabled
 from .llm_usage import install_litellm_recorder
 from .local_ranking import install_local_ranking, reset_local_ranking, text_unit_similarity
 from .manual_scope import add_duplicate_notes, add_named_manual_passages
@@ -165,6 +166,7 @@ def _execute_graph_query(
     manual_scope_report: dict[str, Any] = {}
     drift_passage_report: dict[str, Any] = {}
     follow_up_report: dict[str, Any] = {}
+    keyword_ranking_report: dict[str, Any] = {}
     local_ranking_report: dict[str, Any] = {}
     install_litellm_recorder(llm_calls)
     original_resolver = cli_query._resolve_output_files
@@ -287,8 +289,19 @@ def _execute_graph_query(
                 use_retrieval_query_for_basic(retrieval_query)
 
             retrieval: dict[str, Any] = {}
-            capture_basic_retrieval(retrieval)
             preloaded_text_units = preloaded_dataframes.get("text_units") if preloaded_dataframes is not None else None
+
+            def add_keyword_ranking(store: Any, vector: Any, results: list[Any], text: str) -> list[Any]:
+                try:
+                    chosen = fuse_results(store, vector, results, text, keyword_index(root_dir, preloaded_text_units))
+                except Exception as exc:  # ranking by keywords must never block an answer
+                    keyword_ranking_report["error"] = str(exc)
+                    return results
+                before = {str(item.document.id) for item in results}
+                keyword_ranking_report["replaced"] = sum(str(item.document.id) not in before for item in chosen)
+                return chosen
+
+            capture_basic_retrieval(retrieval, add_keyword_ranking if keyword_ranking_enabled() else None)
 
             follow_up = payload.get("follow_up") or {}
 
@@ -392,6 +405,8 @@ def _execute_graph_query(
         serialized["drift_passages"] = summarize(drift_passage_report)
     if manual_scope_report and isinstance(serialized, dict):
         serialized["manual_scope"] = manual_scope_report
+    if keyword_ranking_report and isinstance(serialized, dict):
+        serialized["keyword_ranking"] = keyword_ranking_report
     if follow_up_report and isinstance(serialized, dict):
         serialized["follow_up"] = follow_up_report
     if adjacent_report and isinstance(serialized, dict):
