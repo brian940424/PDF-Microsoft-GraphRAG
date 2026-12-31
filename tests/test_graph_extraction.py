@@ -35,6 +35,7 @@ class GraphExtractionTests(unittest.TestCase):
         for key in ("title", "summary", "rating", "rating_explanation", "findings", "explanation"):
             self.assertIn(f'"{key}"', report)
         self.assertIn('ends with "> CONTENTS"', EXTRACT_GRAPH_PROMPT)
+        self.assertIn("such as [VDC/TCS/ABS], [BCM] or [LDW], are not a variant", EXTRACT_GRAPH_PROMPT)
 
     def test_configure_points_summaries_and_reports_at_manual_prompts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
