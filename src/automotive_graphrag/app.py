@@ -89,6 +89,7 @@ from .retrieval_experiments import (
 )
 from .source_sampling import SourceSample, SourceSamplingService
 from .vision import DEFAULT_VISION_SCOPE, SCOPE_ALL, SCOPE_DIAGRAMS, SCOPE_FIGURES, SCOPE_TABLES, VISION_REASONING_EFFORT_OPTIONS, VisionSettings
+from .vision_pages import PageListResult, page_labels, read_page_list, select_pages
 
 # [停用] 3D 儀表板已停用，相關程式碼保留為註解；要恢復時取消註解即可（dashboard3d.py 模組本身未變動）
 # # 開啟專案後、切到 3D 儀表板分頁前顯示；切換分頁時才產生儀表板
@@ -735,6 +736,7 @@ JOB_BUTTON_LABELS = {
     "retrieval_answer": ("檢索並生成答案", "停止生成答案"),
     "retrieval_evaluate": ("評測答案", "停止評測答案"),
     "vision_retry": ("重跑 Vision 失敗頁", "停止重跑 Vision"),
+    "vision_pages": ("重跑清單頁面", "停止重跑清單"),
 }
 JOB_STOPPING_LABEL = "停止中…"
 
@@ -748,6 +750,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     indexing = IndexingService(store, connection_settings=connections)
     indexing.recover_interrupted_builds()
     documents.recover_interrupted_preprocessing()
+    indexing.restore_current_graphs()
     querying = QueryService(store, connection_settings=connections)
     question_sets = QuestionSetService(store, querying)
     reviews = ReviewService(store, question_sets)
@@ -1084,12 +1087,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         if not project_id:
             return workspace_lock_reason(project_id)
         try:
-            project = store.get(project_id)
+            project = indexing.refresh_status(project_id)
         except ProjectError:
             return workspace_lock_reason(project_id)
-        if project.status == "INDEXED" and IndexingService.input_needs_rebuild(store.path_for(project_id)):
-            store.update_status(project_id, "STALE")
-            project = store.get(project_id)
         reason = workspace_lock_reason(project_id)
         if reason:
             if project.status == "STALE":
@@ -4072,7 +4072,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         """Read-only page review once every PDF is in the graph, until 重新前處理 is pressed.
 
         Outputs: locked flag, 重新前處理, 開始前處理, the editing buttons (Vision, retry Vision,
-        text layer, revert), the save/next button, the editor and the Vision settings.
+        text layer, revert), the save/next button, the editor, the Vision settings and the
+        page list section.
         """
         items = documents.list_documents_if_available(project_id)
         locked = bool(items) and all(item.preprocessed and item.indexed for item in items) and not reprocess_requested
@@ -4095,6 +4096,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 ),
             ),
             gr.update(interactive=not locked), gr.update(interactive=not locked), gr.update(interactive=not locked),
+            hidden,
         )
 
     def review_extract(
@@ -4140,6 +4142,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             return
         if jobs.is_running(project_id, "preprocess"):
             yield fail("❌ 前處理執行中，請待完成後再重跑")
+            return
+        if jobs.is_running(project_id, "vision_pages"):
+            yield fail("❌ 重跑清單頁面執行中，請待完成後再重跑")
             return
         try:
             vision = vision_settings(project_id, vision_model, vision_scope, reasoning_effort)
@@ -4199,6 +4204,99 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         yield (
             message, progress, gr.update(visible=True),
             *review_refresh(project_id, filename, review_filter, page, option_rows), filter_update,
+        )
+
+    def page_list_summary(project_id: str | None, list_file: str | None, selection: str | None) -> str:
+        """How much of an imported page list is done; also tells after a page reload."""
+        if not project_id or not list_file:
+            return ""
+        try:
+            chosen = select_pages(read_page_list(list_file), selection)
+            pending = documents.pending_rerun_pages(project_id, chosen)
+        except (ProjectError, OSError, ValueError) as exc:
+            return f"❌ {exc}"
+        left = sum(map(len, pending.values()))
+        turn = f"送出前順時針轉 {chosen.rotate} 度" if chosen.rotate else "不旋轉"
+        message = f"共 {len(chosen.pages)} 本 {chosen.total} 頁，{turn}｜已完成 {chosen.total - left} 頁、未完成 {left} 頁"
+        return message + (f"：{page_labels(pending)}" if 0 < left <= 50 else "")
+
+    def rerun_listed_pages(
+        project_id: str | None, list_file: str | None, selection: str | None, include_completed: bool,
+        vision_model: str | None, vision_scope: str | None, reasoning_effort: str = "none", job: Job | None = None,
+    ):
+        """Transcribe the pages of an imported list again; yields (status, progress)."""
+        if not project_id or not list_file:
+            yield "❌ 請先匯入頁碼清單（JSON）", gr.skip()
+            return
+        for kind in ("preprocess", "vision_retry", "index"):
+            if jobs.is_running(project_id, kind):
+                yield f"❌ 「{JOB_BUTTON_LABELS[kind][0]}」執行中，請待完成後再重跑", gr.skip()
+                return
+        try:
+            chosen = select_pages(read_page_list(list_file), selection)
+            documents.pending_rerun_pages(project_id, chosen)
+            vision = vision_settings(project_id, vision_model, vision_scope, reasoning_effort)
+        except (ProjectError, OSError, ValueError) as exc:
+            yield f"❌ {exc}", gr.skip()
+            return
+        if vision is None:
+            yield "❌ 請先選擇 Vision 模型", gr.skip()
+            return
+
+        updates: queue.Queue[tuple[int, int, str]] = queue.Queue()
+        result_holder: list[PageListResult] = []
+        error_holder: list[BaseException] = []
+
+        def worker_task() -> None:
+            try:
+                result_holder.append(documents.rerun_vision_pages(
+                    project_id, chosen, vision, stop_event=stop_event_of(job),
+                    progress_callback=lambda done, total, name: updates.put((done, total, name)),
+                    include_completed=bool(include_completed),
+                ))
+            except BaseException as exc:
+                error_holder.append(exc)
+
+        worker = start_worker(job, worker_task)
+        yield "⏳ 重跑清單頁面中…每完成一小批就會存檔，可隨時停止", task_progress_markup(0, "重跑清單頁面中", "準備頁面…")
+        while worker.is_alive() or not updates.empty():
+            try:
+                done, total, name = updates.get(timeout=0.25)
+                while not updates.empty():
+                    done, total, name = updates.get_nowait()
+            except queue.Empty:
+                continue
+            yield gr.skip(), task_progress_markup(
+                done / total if total else 0, "重跑清單頁面中", f"{name}｜已處理 {done} / {total} 頁",
+            )
+        worker.join()
+        if error_holder:
+            yield (
+                f"❌ {error_holder[0]}\n\n{page_list_summary(project_id, list_file, selection)}",
+                task_progress_markup(0, "重跑失敗", "已完成的頁面都已存檔"),
+            )
+            return
+        result = result_holder[0]
+        completed = sum(map(len, result.completed.values()))
+        failed = sum(map(len, result.failed.values()))
+        stopped = job is not None and job.stop_requested
+        icon = "🛑 已停止" if stopped else ("❌ 已中止" if result.abort_reason else ("⚠️ 已重跑" if failed else "✅ 已重跑"))
+        lines = [f"{icon}：{completed} 頁成功、{failed} 頁失敗、{result.skipped} 頁先前已完成而略過、{result.remaining} 頁未執行"]
+        if result.abort_reason:
+            lines.append(f"中止原因：{result.abort_reason}")
+        if failed:
+            lines.append(f"失敗頁（保留原文字，再按一次會重送）：{page_labels(result.failed)}")
+            lines.extend(
+                f"- {Path(name).stem} p.{page}：{reason}" for name, pages in result.failed.items() for page, reason in pages.items()
+            )
+        if result.replaced_edits:
+            lines.append(f"取代了手動修改、需再核對：{page_labels(result.replaced_edits)}")
+        if completed:
+            lines.append("需重新建立 Graph 才會套用")
+        finished = not stopped and not result.abort_reason
+        yield "\n\n".join(lines), task_progress_markup(
+            1 if finished else 0, "重跑清單頁面完成" if finished else "已停止",
+            f"成功 {completed} 頁、失敗 {failed} 頁、未執行 {result.remaining} 頁",
         )
 
     def vision_settings(project_id: str, model: str | None, scope: str | None, reasoning_effort: str = "none") -> VisionSettings | None:
@@ -4309,6 +4407,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         if jobs.is_running(project_id, "vision_retry"):
             yield "❌ 重跑 Vision 失敗頁執行中，請待完成或停止後再前處理", "", *document_view(project_id)
             return
+        if jobs.is_running(project_id, "vision_pages"):
+            yield "❌ 重跑清單頁面執行中，請待完成或停止後再前處理", "", *document_view(project_id)
+            return
         try:
             vision = vision_settings(project_id, vision_model, vision_scope, reasoning_effort)
         except ProjectError as exc:
@@ -4363,6 +4464,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     ):
         if not project_id:
             yield "❌ 請先到「專案與連線設定」開啟專案", "", ""
+            return
+        if jobs.is_running(project_id, "vision_pages"):
+            yield "❌ 重跑清單頁面執行中，請待完成或停止後再建圖", "", ""
             return
         try:
             items = documents.list_documents(project_id)
@@ -4845,6 +4949,27 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                         lambda model: gr.update(visible=model_supports_reasoning(model)),
                         inputs=vision_model, outputs=vision_reasoning_effort,
                     )
+                with gr.Accordion("重跑指定頁面（匯入頁碼清單）", open=False) as page_list_section:
+                    gr.Markdown(
+                        "只重跑清單內的頁面，清單外的內容不變。使用上方的 Vision 模型；每完成一小批就存檔，"
+                        "停止後再按一次會從未完成的頁面繼續，失敗的頁面保留原文字。"
+                    )
+                    with gr.Row():
+                        page_list_file = gr.File(
+                            file_count="single", file_types=[".json"], type="filepath", label="頁碼清單（JSON）", height=120,
+                        )
+                        with gr.Column():
+                            page_list_selection = gr.Textbox(
+                                label="只執行部分頁面（留空＝整份清單）", placeholder="WW 27, 29; ST 12",
+                            )
+                            page_list_redo = gr.Checkbox(label="已完成的頁面也重跑", value=False)
+                    with gr.Row():
+                        page_list_button = gr.Button(JOB_BUTTON_LABELS["vision_pages"][0], variant="primary")
+                        page_list_stop_button = gr.Button(
+                            JOB_BUTTON_LABELS["vision_pages"][1], variant="stop", visible=False,
+                        )
+                    page_list_progress = gr.HTML(elem_classes="collapse-when-empty")
+                    page_list_status = gr.Markdown(elem_classes="collapse-when-empty")
                 review_filter = gr.Dropdown(REVIEW_FILTERS, value="全部", label="篩選頁面", scale=0)
                 processing_options_table = gr.Dataframe(
                     headers=PROCESSING_COLUMNS,
@@ -6026,6 +6151,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
                 review_locked, reprocess_button, preprocess_button,
                 review_vision_button, review_retry_vision_button, review_text_layer_button, review_revert_button,
                 review_save_next_button, review_text, vision_model, vision_reasoning_effort, vision_scope,
+                page_list_section,
             ],
             show_progress="hidden",
         )
@@ -6119,6 +6245,20 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             inputs=[*review_inputs, vision_model, vision_scope, vision_reasoning_effort],
             outputs=[review_status, preprocess_progress, review_screen, *review_outputs, review_filter],
         ).then(document_view_keeping_options, inputs=document_project, outputs=document_view_outputs)
+        for page_list_change in (page_list_file.change, page_list_selection.blur):
+            page_list_change(
+                page_list_summary, inputs=[document_project, page_list_file, page_list_selection], outputs=page_list_status,
+            )
+        bind_job(
+            "vision_pages", page_list_button, page_list_stop_button, rerun_listed_pages,
+            inputs=[
+                document_project, page_list_file, page_list_selection, page_list_redo,
+                vision_model, vision_scope, vision_reasoning_effort,
+            ],
+            outputs=[page_list_status, page_list_progress],
+        ).then(review_refresh, inputs=review_inputs, outputs=review_outputs).then(**review_filter_counts).then(
+            document_view_keeping_options, inputs=document_project, outputs=document_view_outputs
+        )
         review_text_layer_button.click(
             lambda project_id, filename, page: review_extract(project_id, filename, page, False),
             inputs=[document_project, review_document, review_page],
@@ -6863,6 +7003,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
             experiment_run_button, experiment_run_stop_button,
             experiment_evaluate_button, experiment_evaluate_stop_button,
             review_retry_vision_button, review_retry_vision_stop_button,
+            page_list_button, page_list_stop_button,
             running_jobs_notice, running_jobs_timer,
         ]
         # A reloaded page reopens the project; jobs started before the reload show their stop

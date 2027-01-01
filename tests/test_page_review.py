@@ -1,15 +1,20 @@
+import base64
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import gradio as gr
 import pymupdf
 
 from automotive_graphrag.app import create_app
+from automotive_graphrag.connections import ConnectionSettings
 from automotive_graphrag.documents import DocumentService, matched_text_rects
 from automotive_graphrag.projects import ProjectError, ProjectStore
-from automotive_graphrag.vision import SCOPE_ALL, PageTranscription, VisionSettings
+from automotive_graphrag.vision import SCOPE_ALL, PageTranscription, VisionAbort, VisionSettings
+from automotive_graphrag.vision_pages import PageList, parse_page_list, read_page_list, select_pages
 
 
 def write_pdf(path: Path, texts: list[str]) -> None:
@@ -60,6 +65,16 @@ class PageReviewTests(unittest.TestCase):
         self.assertFalse(reviews[1].edited)
         self.assertTrue(review.edited and review.reviewed)
         self.assertEqual(self.records()[2], "手動補上的空白頁內容")
+
+    def test_saved_page_without_heading_keeps_the_previous_section(self) -> None:
+        self.service.save_page_text("L33-SM3E", "manual.pdf", 1, "COMPONENT PARTS LOCATION\nFirst page body.")
+        # Page 2 is empty; the heading continues across it as in preprocessing.
+        self.service.save_page_text("L33-SM3E", "manual.pdf", 3, "Body continued on a later page.")
+
+        path = self.store.path_for("L33-SM3E") / "processed" / "input.jsonl"
+        sections = {item["page"]: item["section_name"] for item in map(json.loads, path.read_text(encoding="utf-8").splitlines())}
+        self.assertEqual(sections[1], "COMPONENT PARTS LOCATION")
+        self.assertEqual(sections[3], "COMPONENT PARTS LOCATION")
 
     def test_reprocessing_keeps_edits_and_flags_changed_extraction(self) -> None:
         self.service.save_page_text("L33-SM3E", "manual.pdf", 1, "修正後的第一頁")
@@ -198,6 +213,152 @@ class PageReviewTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.service.retry_vision_fallbacks("L33-SM3E", "manual.pdf", vision)
 
+    def processed_lines(self) -> dict[tuple[str, int], list[str]]:
+        """Every input.jsonl line as written, by (PDF, page)."""
+        lines: dict[tuple[str, int], list[str]] = {}
+        path = self.store.path_for("L33-SM3E") / "processed" / "input.jsonl"
+        for line in path.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            lines.setdefault((record["document_id"], record["page"]), []).append(line)
+        return lines
+
+    def report(self, filename: str = "manual.pdf") -> dict:
+        path = self.store.path_for("L33-SM3E") / "processed" / "report.json"
+        return next(item for item in json.loads(path.read_text())["documents"] if item["filename"] == filename)
+
+    def add_second_pdf(self) -> None:
+        other = self.root / "other.pdf"
+        write_pdf(other, [f"乙{page}" for page in range(1, 7)])
+        self.service.import_pdfs("L33-SM3E", [other])
+        self.service.preprocess("L33-SM3E", filenames=["other.pdf"])
+
+    def test_page_list_changes_only_listed_pages_and_turns_them(self) -> None:
+        self.add_second_pdf()
+        # A correction written straight into input.jsonl, as in the r4 project file.
+        path = self.store.path_for("L33-SM3E") / "processed" / "input.jsonl"
+        path.write_text(path.read_text(encoding="utf-8").replace("第三頁原文", "直接寫入的修正"), encoding="utf-8")
+        self.service.save_page_text("L33-SM3E", "manual.pdf", 1, "人工修正")
+        self.service.save_page_text("L33-SM3E", "other.pdf", 3, "清單外的人工修正")
+        before = self.processed_lines()
+        shapes: dict[int, tuple[int, int]] = {}
+
+        def analyzer(image, page, language, settings):
+            pixmap = pymupdf.Pixmap(base64.b64decode(image))
+            shapes[page] = (pixmap.width, pixmap.height)
+            return f"NEW SECTION\n轉正 {page}"
+
+        self.service.page_analyzer = analyzer
+        page_list = PageList({"manual.pdf": (1,), "other.pdf": (2, 5)}, rotate=90)
+        vision = VisionSettings(model="gpt-6-luna", max_workers=1)
+        result = self.service.rerun_vision_pages("L33-SM3E", page_list, vision)
+
+        self.assertEqual(result.completed, {"manual.pdf": [1], "other.pdf": [2, 5]})
+        self.assertEqual((result.failed, result.remaining, result.skipped), ({}, 0, 0))
+        self.assertTrue(all(width > height for width, height in shapes.values()))
+        after = self.processed_lines()
+        listed = {("manual.pdf", 1), ("other.pdf", 2), ("other.pdf", 5)}
+        self.assertEqual({key: value for key, value in before.items() if key not in listed},
+                         {key: value for key, value in after.items() if key not in listed})
+        for key in listed:
+            self.assertIn(f"轉正 {key[1]}", "".join(after[key]))
+        # The correction of a listed page gives way to the new text and is named for checking.
+        self.assertEqual(result.replaced_edits, {"manual.pdf": [1]})
+        self.assertEqual(self.report()["edited_pages"], [])
+        self.assertEqual(self.report("other.pdf")["edited_pages"], [3])
+        previous = json.loads((path.parent / "vision-rerun-previous.json").read_text(encoding="utf-8"))
+        self.assertEqual(previous, {"manual.pdf": {"1": "人工修正"}, "other.pdf": {"2": "乙2", "5": "乙5"}})
+
+        # Later single-page runs and the page shown for checking use the same rotation.
+        self.service.extract_page_text("L33-SM3E", "manual.pdf", 1, vision)
+        self.assertGreater(*shapes[1])
+        shown = pymupdf.Pixmap(self.service.render_page_image("L33-SM3E", "manual.pdf", 1))
+        self.assertGreater(shown.width, shown.height)
+        shown = pymupdf.Pixmap(self.service.render_page_image("L33-SM3E", "manual.pdf", 3))
+        self.assertLess(shown.width, shown.height)
+
+    def test_page_list_keeps_failed_pages_and_resumes(self) -> None:
+        self.add_second_pdf()
+        before = self.processed_lines()
+        sent: list[int] = []
+        stop = threading.Event()
+
+        def analyzer(image, page, language, settings):
+            sent.append(page)
+            if page == 1:
+                raise RuntimeError("timeout")
+            if page == 2:
+                return "  "
+            if page == 4:
+                stop.set()
+            return f"轉正 {page}"
+
+        self.service.page_analyzer = analyzer
+        page_list = PageList({"other.pdf": (1, 2, 3, 4, 5, 6)}, rotate=90)
+        vision = VisionSettings(model="gpt-6-luna", max_workers=1)
+        result = self.service.rerun_vision_pages("L33-SM3E", page_list, vision, stop_event=stop)
+
+        # Stopped after page 4: finished pages are saved, failed ones keep their text.
+        self.assertEqual(sent, [1, 2, 3, 4])
+        self.assertEqual((result.completed, result.remaining), ({"other.pdf": [3, 4]}, 2))
+        self.assertEqual(result.failed, {"other.pdf": {1: "timeout", 2: "Vision 轉寫結果是空白"}})
+        after = self.processed_lines()
+        for page in (1, 2, 5, 6):
+            self.assertEqual(after["other.pdf", page], before["other.pdf", page])
+        self.assertEqual(self.service.pending_rerun_pages("L33-SM3E", page_list), {"other.pdf": [1, 2, 5, 6]})
+
+        # A new service (the app was restarted) continues with the failed and unsent pages only.
+        sent.clear()
+        service = DocumentService(self.store, page_analyzer=lambda image, page, *_: sent.append(page) or f"第二次 {page}")
+        result = service.rerun_vision_pages("L33-SM3E", page_list, vision)
+        self.assertEqual((sent, result.skipped, result.remaining), ([1, 2, 5, 6], 2, 0))
+        sent.clear()
+        self.assertEqual(service.rerun_vision_pages("L33-SM3E", page_list, vision).skipped, 6)
+        self.assertEqual(sent, [])
+        service.rerun_vision_pages("L33-SM3E", page_list, vision, include_completed=True)
+        self.assertEqual(sent, [1, 2, 3, 4, 5, 6])
+        # The saved earlier text stays that from before the first rerun.
+        previous = self.store.path_for("L33-SM3E") / "processed" / "vision-rerun-previous.json"
+        self.assertEqual(json.loads(previous.read_text(encoding="utf-8"))["other.pdf"]["3"], "乙3")
+
+    def test_page_list_stops_on_an_error_every_page_would_repeat(self) -> None:
+        self.add_second_pdf()
+        before = self.processed_lines()
+
+        def analyzer(image, page, language, settings):
+            raise VisionAbort("金鑰無效")
+
+        self.service.page_analyzer = analyzer
+        page_list = PageList({"manual.pdf": (1, 3), "other.pdf": (1, 2, 3)}, rotate=90)
+        result = self.service.rerun_vision_pages("L33-SM3E", page_list, VisionSettings(model="m", max_workers=1))
+
+        self.assertEqual((result.abort_reason, result.failed, result.remaining), ("金鑰無效", {"manual.pdf": {1: "金鑰無效"}}, 4))
+        self.assertEqual(self.processed_lines(), before)
+
+    def test_page_list_is_checked_before_any_page_is_sent(self) -> None:
+        self.service.page_analyzer = lambda *_: self.fail("nothing may be sent")
+        vision = VisionSettings(model="gpt-6-luna")
+        for pages in ({"manual.pdf": (1, 9)}, {"manual.pdf": (1,), "missing.pdf": (1,)}):
+            with self.subTest(pages=pages), self.assertRaises(ProjectError):
+                self.service.rerun_vision_pages("L33-SM3E", PageList(pages, 90), vision)
+
+    def test_read_and_select_page_list(self) -> None:
+        path = self.root / "pages.json"
+        path.write_text(json.dumps({
+            "rotate_clockwise_degrees": 90, "pages": {"WW.pdf": [29, 27, 27], "ST.pdf": [12]},
+            "mixed_orientation_not_included": {"EC.pdf": [40]},
+        }), encoding="utf-8")
+        page_list = read_page_list(path)
+        self.assertEqual(page_list, PageList({"WW.pdf": (27, 29), "ST.pdf": (12,)}, 90))
+        self.assertEqual(select_pages(page_list, " ").total, 3)
+        self.assertEqual(select_pages(page_list, "ww 27; ST.pdf 12"), PageList({"WW.pdf": (27,), "ST.pdf": (12,)}, 90))
+        for text in ("WW 28", "EC 40", "WW", "27, 29"):
+            with self.subTest(text=text), self.assertRaises(ProjectError):
+                select_pages(page_list, text)
+        for value in ([], {}, {"pages": {}}, {"pages": {"A.pdf": [0]}}, {"pages": {"A.pdf": ["1"]}},
+                      {"pages": {"A.pdf": [1]}, "rotate_clockwise_degrees": 45}):
+            with self.subTest(value=value), self.assertRaises(ProjectError):
+                parse_page_list(value)
+
 
 class PageReviewUiTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -250,6 +411,53 @@ class PageReviewUiTests(unittest.TestCase):
         self.assertEqual(len(rest), 9)
         (message, *_), = list(retry("L33-SM3E", None, "全部", 1, None, None, None))
         self.assertTrue(message.startswith("❌"))
+
+    def test_page_list_is_summarised_and_needs_a_vision_model(self) -> None:
+        path = self.root.parent / "pages.json"
+        path.write_text(json.dumps({"rotate_clockwise_degrees": 90, "pages": {"A.pdf": [1, 3]}}), encoding="utf-8")
+        summary = self.functions["page_list_summary"]
+        self.assertIn("已完成 0 頁、未完成 2 頁：A p.1、3", summary("L33-SM3E", str(path), ""))
+        self.assertIn("未完成 1 頁", summary("L33-SM3E", str(path), "A 3"))
+        self.assertTrue(summary("L33-SM3E", str(path), "B 3").startswith("❌"))
+        self.assertEqual(summary("L33-SM3E", None, ""), "")
+        path.write_text(json.dumps({"rotate_clockwise_degrees": 0, "pages": {"A.pdf": [1]}}), encoding="utf-8")
+        self.assertIn("共 1 本 1 頁，不旋轉｜已完成 0 頁", summary("L33-SM3E", str(path), ""))
+
+        rerun = self.functions["rerun_listed_pages"]
+        (message, *_), = list(rerun("L33-SM3E", None, "", False, None, None))
+        self.assertIn("匯入頁碼清單", message)
+        (message, *_), = list(rerun("L33-SM3E", str(path), "", False, "__vision_disabled__", None))
+        self.assertIn("請先選擇 Vision 模型", message)
+
+    def test_page_list_button_reports_finished_and_failed_pages(self) -> None:
+        path = self.root.parent / "pages.json"
+        path.write_text(json.dumps({"rotate_clockwise_degrees": 90, "pages": {"A.pdf": [1, 3]}}), encoding="utf-8")
+        original = DocumentService.rerun_vision_pages
+
+        def analyzer(image, page, language, settings):
+            if page == 3:
+                raise RuntimeError("timeout")
+            return "轉正甲頁"
+
+        def rerun(service, *args, **kwargs):
+            service.page_analyzer = analyzer
+            return original(service, *args, **kwargs)
+
+        with (
+            mock.patch.object(DocumentService, "rerun_vision_pages", rerun),
+            mock.patch.object(ConnectionSettings, "get_api_key", return_value="sk-test"),
+            mock.patch.object(ConnectionSettings, "available_chat_models", return_value=["gpt-6-luna"]),
+        ):
+            updates = list(self.functions["rerun_listed_pages"](
+                "L33-SM3E", str(path), "", False, "gpt-6-luna", None, "low",
+            ))
+
+        message = updates[-1][0]
+        self.assertIn("1 頁成功、1 頁失敗", message)
+        self.assertIn("A p.3：timeout", message)
+        self.assertIn("未完成 1 頁：A p.3", self.functions["page_list_summary"]("L33-SM3E", str(path), ""))
+        self.assertEqual(self.functions["review_refresh"]("L33-SM3E", "A.pdf", "全部", 1)[2], "轉正甲頁")
+        self.assertEqual(self.functions["review_refresh"]("L33-SM3E", "A.pdf", "全部", 3)[2], "丙頁")
 
     def test_options_table_rows_choose_the_reviewed_pdf(self) -> None:
         write_pdf(ProjectStore(self.root).path_for("L33-SM3E") / "source" / "B.pdf", ["乙頁", "乙二"])
@@ -328,7 +536,7 @@ class PageReviewUiTests(unittest.TestCase):
 
     def test_review_is_read_only_after_indexing_until_reprocess_is_requested(self) -> None:
         mode = self.functions["review_mode_view"]
-        locked, reprocess, preprocess, vision, retry, text_layer, revert, save_next, text, *settings = mode("L33-SM3E")
+        locked, reprocess, preprocess, vision, retry, text_layer, revert, save_next, text, *settings, page_list = mode("L33-SM3E")
         # Preprocessed but not yet in the graph: the full preprocessing review.
         self.assertFalse(locked)
         self.assertFalse(reprocess["visible"])
@@ -342,12 +550,12 @@ class PageReviewUiTests(unittest.TestCase):
         graph.mkdir(parents=True, exist_ok=True)
         (graph / "indexed_documents.json").write_text(json.dumps({"A.pdf": processed_at}), encoding="utf-8")
 
-        locked, reprocess, preprocess, vision, retry, text_layer, revert, save_next, text, *settings = mode("L33-SM3E")
+        locked, reprocess, preprocess, vision, retry, text_layer, revert, save_next, text, *settings, page_list = mode("L33-SM3E")
         # Indexed: only previous/next stay, the editor and Vision settings are read-only,
         # and 開始前處理 gives way to 重新前處理.
         self.assertTrue(locked)
         self.assertTrue(reprocess["visible"])
-        for button in (preprocess, vision, retry, text_layer, revert):
+        for button in (preprocess, vision, retry, text_layer, revert, page_list):
             self.assertEqual(button["elem_classes"], ["mode-hidden"])
         self.assertEqual(save_next["value"], "下一頁 ▶")
         self.assertFalse(text["interactive"])
@@ -367,7 +575,7 @@ class PageReviewUiTests(unittest.TestCase):
         self.assertIsInstance(targets, type(gr.skip()))
 
         # 重新前處理 restores the preprocessing interface.
-        locked, reprocess, preprocess, *_rest, save_next, text, _, _, _ = mode("L33-SM3E", True)
+        locked, reprocess, preprocess, *_rest, save_next, text, _, _, _, _ = mode("L33-SM3E", True)
         self.assertFalse(locked)
         self.assertFalse(reprocess["visible"])
         self.assertEqual(preprocess["elem_classes"], [])

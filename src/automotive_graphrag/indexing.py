@@ -23,7 +23,9 @@ from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .documents import INDEXED_DOCUMENTS_FILE, SECTIONING_FORMAT_VERSION
 from .page_headers import PageHeaders, project_page_headers
-from .projects import ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path
+from .projects import (
+    Project, ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path, project_indexing_locked,
+)
 from .chunk_context import CHUNK_CONTEXT_VERSION, LEGACY_CONTEXT_VERSION, contextualize_records
 from .graph_extraction import configure_graph_extraction
 from .source_metadata import SourceMetadataService
@@ -31,6 +33,8 @@ from .source_metadata import SourceMetadataService
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 MetadataBuilder = Callable[[str], object]
+# GraphRAG appends its own log here, relative to the project's `graphrag` directory.
+ENGINE_LOG = Path("logs") / "indexing-engine.log"
 
 
 _PIPELINE_PATTERN = re.compile(r"Starting pipeline with workflows:\s*(.+)")
@@ -230,6 +234,8 @@ class IndexingService:
                 shutil.rmtree(backup)
             if previous_index:
                 output.replace(backup)
+            engine_log = graph_root / ENGINE_LOG
+            log_offset = engine_log.stat().st_size if engine_log.is_file() else 0
             # The wrapper module repairs GraphRAG's extraction parser (B-25) and then runs the same CLI.
             result = self.runner([
                 sys.executable, "-m", "automotive_graphrag.graphrag_index", "index", "--root", str(graph_root), "--verbose",
@@ -253,6 +259,10 @@ class IndexingService:
             status = "INDEXED"
             self.projects.update_status(project_id, status)
             last_message = self._last_message(result) or "GraphRAG index completed"
+            warning = self._failed_items_message(engine_log, log_offset)
+            if warning:
+                last_message = f"{last_message}｜{warning}"
+                self._write_log(f"\n{warning}\n")
             return_code = result.returncode
         except (Exception, JobStopped) as exc:
             # Before `graphrag index` starts, the output is still the previous graph and stays.
@@ -302,6 +312,20 @@ class IndexingService:
         )
         self._write_result(graph_root / "last_index_run.json", indexing_result)
         return indexing_result
+
+    @staticmethod
+    def _failed_items_message(engine_log: Path, offset: int) -> str:
+        """Passages and reports this build lost: GraphRAG logs them and still succeeds (B-29)."""
+        if not engine_log.is_file():
+            return ""
+        passages = reports = 0
+        with engine_log.open("rb") as log:
+            log.seek(offset if engine_log.stat().st_size >= offset else 0)
+            for line in log:
+                passages += b"error extracting graph" in line
+                reports += b"error generating community report" in line
+        failed = [f"{count} {label}" for count, label in ((passages, "個段落抽取失敗"), (reports, "份社群報告產生失敗")) if count]
+        return f"⚠️ {'、'.join(failed)}，內容沒有進入圖譜，詳見 {ENGINE_LOG.as_posix()}；重新建圖會補上" if failed else ""
 
     def recover_interrupted_builds(self) -> list[str]:
         """Mark INDEXING projects whose build process is gone as FAILED.
@@ -529,6 +553,47 @@ class IndexingService:
             for record in (json.loads(line),)
         )
 
+    def refresh_status(self, project_id: str) -> Project:
+        """Make an INDEXED or STALE status agree with the files: queries need INDEXED (B-18).
+
+        A graph whose input is out of date becomes STALE. A STALE project returns to INDEXED when
+        its graph exists, every PDF is in it as last preprocessed, and the input checks pass.
+        """
+        project = self.projects.get(project_id)
+        project_path = self.projects.path_for(project_id)
+        if project.status == "INDEXED" and self.input_needs_rebuild(project_path):
+            return self.projects.update_status(project_id, "STALE")
+        if project.status == "STALE" and self._graph_covers_documents(project_path) and not (
+            self.input_needs_rebuild(project_path)
+        ):
+            return self.projects.update_status(project_id, "INDEXED")
+        return project
+
+    def restore_current_graphs(self) -> None:
+        """At startup, make STALE projects whose graph is current queryable without opening them."""
+        for project in self.projects.list():
+            if project.status == "STALE":
+                try:
+                    self.refresh_status(project.project_id)
+                except (OSError, ValueError, KeyError, TypeError):
+                    # A project with unreadable files stays STALE; it must not stop the app.
+                    continue
+
+    def _graph_covers_documents(self, project_path: Path) -> bool:
+        graph_root = project_path / "graphrag"
+        # input_needs_rebuild cannot judge a project that lacks either input file.
+        if project_indexing_locked(project_path) or not all(path.is_file() for path in (
+            graph_root / "output" / "entities.parquet", graph_root / "input" / "input.jsonl",
+            project_path / "processed" / "input.jsonl",
+        )):
+            return False
+        try:
+            indexed = json.loads((graph_root / INDEXED_DOCUMENTS_FILE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        sources = {path.name for path in (project_path / "source").glob("*") if path.suffix.lower() == ".pdf"}
+        return bool(sources) and sources == set(indexed) and indexed == self._processed_documents(project_path)
+
     @staticmethod
     def input_needs_rebuild(project_path: Path) -> bool:
         """Detect an existing graph input that predates continuation-page coalescing."""
@@ -544,7 +609,7 @@ class IndexingService:
         # Compare with the format the graph was built with: a newer format applies at the next
         # rebuild and must not block queries on an existing graph (F-87).
         built = max((int(record.get("chunk_context_version") or 0) for record in current_records), default=0)
-        version = CHUNK_CONTEXT_VERSION if built >= CHUNK_CONTEXT_VERSION else LEGACY_CONTEXT_VERSION
+        version = min(max(built, LEGACY_CONTEXT_VERSION), CHUNK_CONTEXT_VERSION)
         # A graph built before heading context (F-65) or before running-header paths (F-84 method 3)
         # stays usable; the next rebuild adds them. Marking it stale would block every query until
         # then. The checks that do not read the PDFs come first.

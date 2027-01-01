@@ -10,9 +10,10 @@ several versions, and to show the tag to the answer model (F-58).
 Some manuals tag system chapters rather than versions (DAS: ITS CONTROL UNIT, LDW, BSW,
 MOD all exist in one vehicle). Their unique content must survive a question that names one
 of them, and no page-level measure tells them apart from versions (duplicate share between
-chapters is higher in DAS than in AV or CO), so the project lists them in
-``variant_settings.json`` as ``{"system_chapter_documents": ["DAS.pdf"]}``. Those manuals
-skip the named-variant filter and keep only the same-passage deduplication.
+chapters is higher in DAS than in AV or CO), so the model reads the tags once per manual
+(`chapter_kinds`). A project can also list manuals itself in ``variant_settings.json`` as
+``{"system_chapter_documents": ["DAS.pdf"]}``. Those manuals skip the named-variant filter
+and keep only the same-passage deduplication.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+
+from .chapter_kinds import ask_model, system_chapter_tags
 
 # Header band searched for the tag, as a share of the page height.
 HEADER_BAND = 0.1
@@ -431,10 +434,21 @@ def select_basic_context(
         if source.page is not None else source
         for source in sources
     ]
-    system_documents = system_chapter_documents(project_path)
+    system_documents = set(system_chapter_documents(project_path))
+    # Only manuals the question would filter need a verdict; most questions need none.
+    unsettled = [
+        document_id for document_id in {source.document_id for source in sources if source.variant} - system_documents
+        if len(variants := set(catalog.get(document_id, {}).values())) >= 2 and question_variants(question, variants)
+    ]
+    kind_errors: dict[str, str] = {}
+    if unsettled:
+        found, kind_errors = system_chapter_tags(unsettled, catalog, output_directory.resolve(), ask_model(root))
+        system_documents |= found
     kept, report = select_sources(sources, question, catalog, system_documents)
     if system_documents:
         report["system_chapter_documents"] = sorted(system_documents)
+    if kind_errors:
+        report["chapter_kind_errors"] = kind_errors
     kept, replaced = _replace_with_earliest(
         kept, catalog, project_path, output_directory, locations, report["named_variants"], text_units,
     )

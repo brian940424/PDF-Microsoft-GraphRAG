@@ -26,19 +26,31 @@ entries to the trail (DLK p.6 carried ``UNIT DISASSEMBLY AND ASSEMBLY . 229``).
 Version 4 (F-87) also drops the printed page footer and the dot leaders of contents pages, and
 no longer takes a sentence, step or table row above an INFOID as a subsection title. Version 3
 stays available so that graphs built with it are still recognized as current.
+
+Version 5 (F-87) reads the engine from the body when the running header names none: CHG p.32-33
+prints ``QR25DE`` and ``VQ35DE`` as headings inside one topic, so both engines' torques shared one
+passage, and p.7-8 (VQ35DE) still carried ``QR25DE : Component Description``. Such a page is cut
+where the engine changes and its path starts with ``CHG [VQ35DE]``. It also joins a passage that
+holds only headings to the next one of the page (B-27): preprocessing starts a section at a line
+such as ``WATER PUMP``, which left ``< REMOVAL AND INSTALLATION >`` as a passage of its own. One in
+seven passages was such a fragment and they took 8% of the passages Basic search retrieved.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from .page_headers import PageHeader
 from .sectioning import looks_like_section_heading
 
-CHUNK_CONTEXT_VERSION = 4
+CHUNK_CONTEXT_VERSION = 5
+# The first format that labels engines printed only as headings in the body (F-87) and joins
+# heading-only passages to the text they introduce (B-27).
+ENGINE_HEADING_VERSION = 5
 # The last format without footer removal and sentence checks; older graphs are compared with it.
 LEGACY_CONTEXT_VERSION = 3
 CONTENTS = "CONTENTS"
@@ -57,6 +69,10 @@ _DOT_LEADER = re.compile(r"\s*\.{4,}\s*")
 # Lines that carry an INFOID below them without being its title: steps, list items, table rows, answers.
 _NOT_A_TITLE = re.compile(r"^(?:[•*|–—-]|\d+\s*\.|(?:YES|NO)\b)")
 MAX_TITLE_CHARS = 120
+_ENGINE_CODE = re.compile(r"^[A-Z]{2,}\d{2}[A-Z]{2,}$")
+_CHAPTER_LINE = re.compile(r"^<.+>$")
+# Subsection titles that end an engine's part even when the transcription lost their INFOID.
+_SHARED_TITLE = re.compile(r"^(?:Exploded View|Removal and Installation|Disassembly and Assembly|Inspection(?: .{1,40})?)$")
 _UPPER_HEADING = re.compile(r"^[A-Z][A-Z0-9&/.,'()\- ]*[A-Z0-9)]$")
 _ACRONYM_EXPANSION = re.compile(r"^[A-Z][A-Z0-9-]{1,7}\s+\([A-Z][A-Za-z0-9 ,/&-]+\)$")
 _TABLE_SEPARATOR = re.compile(r"^\|\s*:?-{3,}")
@@ -265,6 +281,63 @@ def _cut_at(lines: list[str], cuts: set[int]) -> list[list[str]]:
     return result
 
 
+def _engine_codes(page_headers: Mapping[str, Mapping[int, PageHeader]] | None) -> frozenset[str]:
+    """Engine codes the running headers of any manual name, such as QR25DE."""
+    return frozenset(
+        header.variant for pages in (page_headers or {}).values() for header in pages.values()
+        if _ENGINE_CODE.match(header.variant)
+    )
+
+
+def _engine_marks(lines: list[str], codes: frozenset[str], chapter: str) -> dict[int, str]:
+    """Line indexes where the body starts an engine's part, or ends it ("").
+
+    ``QR25DE : Exploded View`` always names the engine. A bare ``QR25DE`` line does so above such a
+    title and in removal and installation chapters; elsewhere it may label a single figure (GI p.28).
+    Another subsection title applies to both engines again.
+    """
+    marks: dict[int, str] = {}
+    filled = [(index, " ".join(line.split())) for index, line in enumerate(lines) if line.strip()]
+    for position, (index, value) in enumerate(filled):
+        following = filled[position + 1][1] if position + 1 < len(filled) else ""
+        code = value.split(" : ", 1)[0]
+        if code in codes:
+            if value != code or following.startswith(f"{code} : ") or chapter.upper() == "REMOVAL AND INSTALLATION":
+                marks[index] = code
+        elif _is_title_text(value) and (_INFOID.match(following) or _SHARED_TITLE.match(value)):
+            marks[index] = ""
+    return marks
+
+
+def _is_label(value: str) -> bool:
+    """A line that only names something: an INFOID, a chapter, a short title or a word such as GENERATOR."""
+    return bool(
+        _INFOID.match(value) or _CHAPTER_LINE.match(value) or _is_short_title(value)
+        or (value.isupper() and len(value) <= 60 and not value.startswith("|"))
+    )
+
+
+def _engine_cuts(lines: list[str], marks: dict[int, str], engine: str) -> set[int]:
+    """Marks that change the engine below some body text and have text of their own after them."""
+    headings = heading_lines(lines)
+    filled = [index for index, line in enumerate(lines) if line.strip()]
+    cuts: set[int] = set()
+    start = 0
+    for index, value in sorted(marks.items()):
+        if value == engine:
+            continue
+        has_body = any(
+            start <= other < index and other not in headings and other not in marks
+            and not _is_label(" ".join(lines[other].split()))
+            for other in filled
+        )
+        if has_body and index != filled[-1]:
+            cuts.add(index)
+            start = index
+        engine = value
+    return cuts
+
+
 def _table_row_groups(lines: list[str]) -> list[list[str]] | None:
     """Split one segment holding a Markdown table into row groups that repeat the header."""
     try:
@@ -351,6 +424,8 @@ def _context(record: dict[str, Any], trail: list[str], header: PageHeader | None
         if header.toc:
             return " > ".join(path)
         seen = {part.casefold() for part in path}
+        if header.variant:
+            seen.add(header.variant.casefold())
         return " > ".join([*path, *(item for item in trail if item.casefold() not in seen)])
     path = [part.strip() for part in str(record.get("section_path") or record.get("document_id") or "").split(" > ")]
     path = [part for part in path if part]
@@ -382,6 +457,42 @@ def _contents_records(record: dict[str, Any], context: str, version: int) -> lis
     return output
 
 
+def _split_context(text: str) -> tuple[str, str]:
+    context, separator, body = text.partition("\n\n")
+    return (context, body) if separator and " > " in context and "\n" not in context else ("", text)
+
+
+def _pages(record: dict[str, Any]) -> set[Any]:
+    return set(record.get("pages") or [record.get("page")])
+
+
+def _join_heading_only(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put a passage that holds only headings at the top of the next passage of the same page.
+
+    The next passage keeps its id, pages and path. Headings of another engine, and headings at the
+    end of a page whose text follows on the next one, stay as they are.
+    """
+    output: list[dict[str, Any]] = []
+    for record in reversed(records):
+        following = output[-1] if output else None
+        context, body = _split_context(record["text"])
+        lines = body.splitlines()
+        headings = heading_lines(lines)
+        if (
+            following is not None and following.get("document_id") == record.get("document_id")
+            and _pages(record) <= _pages(following) and not context.endswith(f"> {CONTENTS}")
+            and all(index in headings or not line.strip() or _is_label(" ".join(line.split())) for index, line in enumerate(lines))
+        ):
+            next_context, next_body = _split_context(following["text"])
+            root, next_root = context.split(" > ")[0], next_context.split(" > ")[0]
+            if not next_context.endswith(f"> {CONTENTS}") and ("[" not in root or root == next_root):
+                joined = f"{body.strip()}\n{next_body}".strip()
+                following["text"] = f"{next_context}\n\n{joined}" if next_context else joined
+                continue
+        output.append(record)
+    return output[::-1]
+
+
 def contextualize_records(
     records: list[dict[str, Any]], page_headers: Mapping[str, Mapping[int, PageHeader]] | None = None,
     version: int = CHUNK_CONTEXT_VERSION,
@@ -395,6 +506,8 @@ def contextualize_records(
     output: list[dict[str, Any]] = []
     trails: dict[str, _Trail] = {}
     topics: dict[str, str] = {}
+    engines: dict[str, str] = {}
+    codes = _engine_codes(page_headers) if version >= ENGINE_HEADING_VERSION else frozenset()
     for record in records:
         text = str(record.get("text", ""))
         document = str(record.get("document_id", ""))
@@ -408,21 +521,48 @@ def contextualize_records(
             # A new printed topic (or a contents page) ends the headings carried from earlier pages.
             trails[document] = _Trail()
             topics[document] = "" if header.toc else header.topic
+            engines[document] = ""
         trail = trails.setdefault(document, _Trail())
         if header is not None and header.toc:
             # Contents entries are not headings of the pages that follow.
             output.extend(_contents_records(record, _context(record, [], header), version))
             continue
         lines = text.splitlines()
-        segments: list[list[str]] = []
-        for part in _cut_at(lines, _page_cuts(lines, trail.items, version)):
+        engine = engines.get(document, "")
+        marks: dict[int, str] = {}
+        if codes and header is not None:
+            if header.variant:
+                engine = ""
+            else:
+                marks = _engine_marks(lines, codes, header.chapter)
+        # Each segment with the engine its text belongs to.
+        segments: list[tuple[list[str], str]] = []
+        offset = 0
+        last = max((index for index, line in enumerate(lines) if line.strip()), default=0)
+        for part in _cut_at(lines, _page_cuts(lines, trail.items, version) | _engine_cuts(lines, marks, engine)):
+            inside = [value for index, value in sorted(marks.items()) if offset <= index < offset + len(part) and index != last]
+            engine = inside[-1] if inside else engine
+            offset += len(part)
             if sum(len(line) + 1 for line in part) > SPLIT_MIN_CHARS:
-                segments.extend(_split_page(part, heading_lines(part, version)))
+                segments.extend((piece, engine) for piece in _split_page(part, heading_lines(part, version)))
             elif any(line.strip() for line in part):
-                segments.append(part)
-        segments = segments or [lines]
+                segments.append((part, engine))
+        # An engine heading that ends the page belongs to the next one.
+        following_engine = marks.get(last, engine)
+        segments = segments or [(lines, engine)]
         pieces: list[tuple[str, str]] = []
-        for segment in segments:
+        page_header = header
+        previous_engine = engines.get(document, "")
+        for segment, segment_engine in segments:
+            if segment_engine != previous_engine:
+                if previous_engine:
+                    # Titles carried from the other engine's part do not apply.
+                    trail = trails[document] = _Trail()
+                previous_engine = segment_engine
+            if page_header is not None and segment_engine:
+                header = replace(page_header, variant=segment_engine)
+            else:
+                header = page_header
             # Headings that open the segment are part of its own context.
             opening = True
             context = ""
@@ -445,6 +585,9 @@ def contextualize_records(
             if opening:
                 context = _context(record, trail.items, header)
             pieces.append((context, "\n".join(segment).strip()))
+        engines[document] = following_engine
+        if following_engine != previous_engine and previous_engine:
+            trails[document] = _Trail()
         for number, (context, body) in enumerate(pieces, start=1):
             item = dict(record)
             if len(pieces) > 1:
@@ -452,4 +595,4 @@ def contextualize_records(
             item["text"] = f"{context}\n\n{body}" if context else body
             item["chunk_context_version"] = version
             output.append(item)
-    return output
+    return _join_heading_only(output) if version >= ENGINE_HEADING_VERSION else output

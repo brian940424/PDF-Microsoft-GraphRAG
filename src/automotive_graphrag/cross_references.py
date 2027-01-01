@@ -40,8 +40,13 @@ MAX_REPORTED_REJECTIONS = 5
 FOOTER_FRACTION = 0.07
 
 
-def capture_basic_retrieval(capture: dict[str, Any]) -> None:
-    """Record the query vector, the top-k results and the vector store of Basic's similarity search."""
+def capture_basic_retrieval(capture: dict[str, Any], choose: Any = None) -> None:
+    """Record the query vector, the top-k results and the vector store of Basic's similarity search.
+
+    ``choose(store, vector, results, text)``, when given, picks the passages Basic reads instead
+    (F-90); their ids go to ``context_ids``. ``results`` stays the similarity top-k, because the
+    margin for referenced pages is measured from its last passage.
+    """
     from graphrag_vectors.vector_store import VectorStore
 
     original = VectorStore.similarity_search_by_text
@@ -53,7 +58,10 @@ def capture_basic_retrieval(capture: dict[str, Any]) -> None:
         if not vector:
             return []
         results = self.similarity_search_by_vector(query_embedding=vector, k=k, **kwargs)
-        capture.update(store=self, vector=list(vector), results=results)
+        capture.update(store=self, vector=list(vector), results=results, embedder=text_embedder)
+        if choose is not None:
+            results = choose(self, vector, results, text)
+            capture["context_ids"] = [str(item.document.id) for item in results]
         return results
 
     similarity_search_by_text._capture_patch = True  # type: ignore[attr-defined]
@@ -115,6 +123,7 @@ def select_referenced_units(
     max_pages: int = MAX_ADDED_PAGES,
     max_units: int = MAX_UNITS_PER_PAGE,
     rejected: list[dict[str, Any]] | None = None,
+    context_units: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Choose referenced pages close to the k-th result; return their passages ordered by gap.
 
@@ -122,12 +131,13 @@ def select_referenced_units(
     every full text-unit id to the (document_id, page) pairs it spans, `unit_vector(full_id)` returns
     a vector or None and `label_matches(document_id, page)` checks the printed page label. A chosen
     page brings all its passages, closest first, at most `max_units`. Referenced pages left out are
-    appended to `rejected` with the reason, closest first.
+    appended to `rejected` with the reason, closest first. `context_units` are the units already in
+    the context when they are not the keys of `top_vectors`.
     """
     if not top_vectors:
         return []
     kth = min(_cosine(query_vector, vector) for vector in top_vectors.values())
-    present = {location for unit in top_vectors for location in locations.get(unit, ())}
+    present = {location for unit in (top_vectors if context_units is None else context_units) for location in locations.get(unit, ())}
     units_by_page: dict[tuple[str, int], list[str]] = {}
     for unit, spanned in locations.items():
         for location in spanned:
@@ -212,7 +222,7 @@ def follow_references(
     rejected: list[dict[str, Any]] = []
     selected = select_referenced_units(
         query_vector, top_vectors, [str(text) for text in frame["text"]], locations, unit_vector, label_matches,
-        rejected=rejected,
+        rejected=rejected, context_units=capture.get("context_ids"),
     )
     # Recorded even when nothing is added, so a missed page needs no offline recomputation (B-20).
     rejected_report = {"rejected": rejected[:MAX_REPORTED_REJECTIONS]} if rejected else {}

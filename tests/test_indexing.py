@@ -254,6 +254,28 @@ class IndexingServiceTests(unittest.TestCase):
         self.assertEqual(self.metadata_projects, ["L33-SM3E"])
         self.assertFalse((self.store.path_for("L33-SM3E") / "graphrag" / ".indexing.lock").exists())
 
+    def test_build_reports_passages_graphrag_failed_to_extract(self) -> None:
+        log = self.store.path_for("L33-SM3E") / "graphrag" / "logs" / "indexing-engine.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("error extracting graph\n" * 3, encoding="utf-8")
+        new_lines: list[str] = []
+
+        class Runner(FakeGraphRag):
+            def __call__(self, command: list[str]) -> subprocess.CompletedProcess[str]:
+                if "index" in command:
+                    with log.open("a", encoding="utf-8") as handle:
+                        handle.writelines(new_lines)
+                return super().__call__(command)
+
+        service = self.service(Runner())
+        # Failures of an earlier build stay in the log and are not counted again.
+        self.assertEqual(service.build("L33-SM3E").last_message, "index complete")
+
+        new_lines += ["E - error extracting graph\n", "E - error extracting graph\n", "E - error generating community report\n"]
+        result = service.build("L33-SM3E")
+        self.assertEqual(result.status, "INDEXED")
+        self.assertIn("2 個段落抽取失敗、1 份社群報告產生失敗", result.last_message)
+
     def test_successful_build_records_indexed_documents(self) -> None:
         processed = self.store.path_for("L33-SM3E") / "processed"
         (processed / "report.json").write_text(

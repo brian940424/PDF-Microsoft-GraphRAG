@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pymupdf
@@ -184,6 +185,10 @@ class ProjectIntegrationTests(unittest.TestCase):
         (self.output / "source_metadata.jsonl").write_text("".join(
             json.dumps({"text_unit_id": u[0], "document_id": u[2], "page": u[3]}) + "\n" for u in units
         ), encoding="utf-8")
+        self.kind = "versions"
+        patcher = patch("automotive_graphrag.variants.ask_model", return_value=lambda _: json.dumps({"kind": self.kind}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self.directory.cleanup()
@@ -248,6 +253,17 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertEqual(report["named_variants"], {})
         self.assertEqual(report["dropped"], [])
         self.assertEqual(report["system_chapter_documents"], ["AV.pdf"])
+
+    def test_model_verdict_keeps_the_other_chapters_without_a_setting(self) -> None:
+        frame = pd.DataFrame({"id": ["1", "3", "4"], "text": ["base precaution", "nav system", "brakes"]})
+        result = ContextBuilderResult(context_chunks="old", context_records={"sources": frame})
+        for kind, errors in (("systems", False), ("unusable", True)):
+            with self.subTest(kind=kind):
+                self.kind = kind
+                (self.output / "chapter_kinds.json").unlink(missing_ok=True)
+                _, report = select_basic_context(result, "navigation with BOSE system", self.project / "graphrag")
+                self.assertEqual((report["dropped"], report["named_variants"]), ([], {}))
+                self.assertEqual("chapter_kind_errors" in report, errors)
 
     def test_basic_context_unchanged_without_multi_variant_documents(self) -> None:
         (self.project / "source" / "AV.pdf").unlink()

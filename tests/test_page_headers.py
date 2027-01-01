@@ -165,3 +165,24 @@ class StaleCheckTests(unittest.TestCase):
             # Neither: the input changed after the build.
             indexed.write_text(json.dumps({**new[0], "text": "edited"}), encoding="utf-8")
             self.assertTrue(IndexingService.input_needs_rebuild(project))
+
+    def test_graph_built_with_the_previous_context_format_stays_usable(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            for name in ("source", "processed", "graphrag/input"):
+                (project / name).mkdir(parents=True)
+            write_pdf(project / "source" / "CHG.pdf", [
+                {"topic": "GENERATOR", "chapter": "REMOVAL AND INSTALLATION"}, {"topic": "BELT", "variant": "QR25DE"},
+            ])
+            source = [record("CHG.pdf", 1, "GENERATOR\nQR25DE\nTorque 11 (1.1, 8).")]
+            source[0]["sectioning_version"] = SECTIONING_FORMAT_VERSION
+            (project / "processed" / "input.jsonl").write_text(json.dumps(source[0]), encoding="utf-8")
+            headers = project_page_headers(project)
+            old = IndexingService.graph_input_records(source, headers, 4)
+            self.assertNotEqual(old[0]["text"], IndexingService.graph_input_records(source, headers)[0]["text"])
+
+            (project / "graphrag" / "input" / "input.jsonl").write_text(json.dumps(old[0]), encoding="utf-8")
+
+            self.assertFalse(IndexingService.input_needs_rebuild(project))
