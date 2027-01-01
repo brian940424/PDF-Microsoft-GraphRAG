@@ -6,7 +6,9 @@ from automotive_graphrag.chunk_context import (
     TITLE,
     contextualize_records,
     heading_lines,
+    strip_page_footer,
 )
+from automotive_graphrag.page_headers import PageHeader
 
 
 def _record(page: int, text: str, document: str = "AV.pdf") -> dict:
@@ -42,7 +44,50 @@ class HeadingLinesTests(unittest.TestCase):
         self.assertEqual(found, {0: CAPS, 1: TITLE})
 
 
+    def test_sentence_step_or_row_above_an_infoid_is_not_a_title(self) -> None:
+        for line in (
+            "To judge the malfunction, the diagnosis checks the A/F signal.", "2. Disconnect the connector",
+            "| 4 | C1109 |", "NO >> Replace VDC OFF switch", "• The sensor detects oil temperature",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(heading_lines(["CAUTION:", line, "INFOID:1"]), {})
+        self.assertIn(1, heading_lines(["CAUTION:", "2. Disconnect the connector", "INFOID:1"], version=3))
+
+    def test_title_above_a_sentence_and_its_infoid_is_recovered(self) -> None:
+        lines = ["Body ends here.", "Fuel Injector", "The fuel injector is a solenoid valve.", "INFOID:1", "Text."]
+        self.assertEqual(heading_lines(lines), {1: TITLE})
+        steps = ["Component Inspection", "1. CHECK INJECTOR", "1. Turn ignition OFF.", "2. Disconnect connector.", "INFOID:1"]
+        self.assertEqual(heading_lines(steps), {0: TITLE})
+
+
+class PageFooterTests(unittest.TestCase):
+    def test_removes_repeated_footer_and_own_folio_only(self) -> None:
+        lines = ["CO-13", "Refer to the 2013 Altima Sedan owner manual.", "2013 Altima Sedan", "Body.", "CO-14",
+                 "Revision: July 2013", "2013 Altima Sedan", "Revision: July 2013", "2013 Altima Sedan"]
+        self.assertEqual(
+            strip_page_footer(lines, "CO.pdf", [13]),
+            ["Refer to the 2013 Altima Sedan owner manual.", "2013 Altima Sedan", "Body.", "CO-14"],
+        )
+
+    def test_publication_notice_keeps_its_revision(self) -> None:
+        lines = ["Edition: June 2012", "Revision: July 2013", "Publication No. SM3E-1L33U3"]
+        self.assertEqual(strip_page_footer(lines, "GI.pdf", [1]), lines)
+
+
 class ContextualizeRecordsTests(unittest.TestCase):
+    def test_footer_is_removed_only_in_the_current_format(self) -> None:
+        records = [_record(10, "BRAKE PEDAL\nInspection\nINFOID:1\nCheck the pedal.\nRevision: July 2013\n2013 Altima Sedan")]
+        self.assertNotIn("Revision", contextualize_records(records)[0]["text"])
+        old = contextualize_records(records, version=3)[0]
+        self.assertIn("Revision: July 2013", old["text"])
+        self.assertEqual(old["chunk_context_version"], 3)
+        self.assertIn("Revision: July 2013", records[0]["text"])
+
+    def test_contents_page_keeps_entries_without_dot_leaders(self) -> None:
+        records = [_record(1, "PRECAUTION .............. 3\nBASIC INSPECTION ........ 6")]
+        text = contextualize_records(records, {"AV.pdf": {1: PageHeader(toc=True)}})[0]["text"]
+        self.assertEqual(text, "AV > CONTENTS\n\nPRECAUTION 3\nBASIC INSPECTION 6")
+
     def test_continuation_table_page_inherits_component_heading(self) -> None:
         records = [
             _record(216, "ECU DIAGNOSIS INFORMATION\nAV CONTROL UNIT\nReference Value\nINFOID:1\n"

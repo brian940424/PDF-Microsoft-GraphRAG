@@ -22,6 +22,10 @@ The trail restarts when the printed topic changes, so a page whose transcription
 heading no longer carries the previous topic (BRC p.127 STEERING ANGLE SENSOR was labeled
 YAW RATE, F-71), and a table of contents page is labeled ``CONTENTS`` without feeding its
 entries to the trail (DLK p.6 carried ``UNIT DISASSEMBLY AND ASSEMBLY . 229``).
+
+Version 4 (F-87) also drops the printed page footer and the dot leaders of contents pages, and
+no longer takes a sentence, step or table row above an INFOID as a subsection title. Version 3
+stays available so that graphs built with it are still recognized as current.
 """
 
 from __future__ import annotations
@@ -34,7 +38,9 @@ from typing import Any
 from .page_headers import PageHeader
 from .sectioning import looks_like_section_heading
 
-CHUNK_CONTEXT_VERSION = 3
+CHUNK_CONTEXT_VERSION = 4
+# The last format without footer removal and sentence checks; older graphs are compared with it.
+LEGACY_CONTEXT_VERSION = 3
 CONTENTS = "CONTENTS"
 # Pages at or below this size stay whole; the retrieval probe showed a heading prefix is enough.
 SPLIT_MIN_CHARS = 2500
@@ -44,6 +50,13 @@ TARGET_CHARS = 1500
 MIN_SEGMENT_CHARS = 400
 
 _INFOID = re.compile(r"^INFOID:\S+$")
+_REVISION = re.compile(r"^Revision: [A-Z][a-z]+ \d{4}$")
+_MODEL_YEAR = re.compile(r"^(?:19|20)\d{2}(?: [A-Z][A-Za-z0-9-]*){1,4}$")
+_FOLIO = re.compile(r"^([A-Z]{2,4})-(\d+)$")
+_DOT_LEADER = re.compile(r"\s*\.{4,}\s*")
+# Lines that carry an INFOID below them without being its title: steps, list items, table rows, answers.
+_NOT_A_TITLE = re.compile(r"^(?:[•*|–—-]|\d+\s*\.|(?:YES|NO)\b)")
+MAX_TITLE_CHARS = 120
 _UPPER_HEADING = re.compile(r"^[A-Z][A-Z0-9&/.,'()\- ]*[A-Z0-9)]$")
 _ACRONYM_EXPANSION = re.compile(r"^[A-Z][A-Z0-9-]{1,7}\s+\([A-Z][A-Za-z0-9 ,/&-]+\)$")
 _TABLE_SEPARATOR = re.compile(r"^\|\s*:?-{3,}")
@@ -77,7 +90,57 @@ def _is_short_title(value: str) -> bool:
     )
 
 
-def heading_lines(lines: list[str]) -> dict[int, str]:
+def _is_title_text(value: str) -> bool:
+    """False for a sentence, step, list item or table row, which cannot be a subsection title."""
+    return (
+        len(value) <= MAX_TITLE_CHARS and value[:1].isupper()
+        and not _NOT_A_TITLE.match(value) and not value.endswith((".", ",", ";", ":", "?"))
+    )
+
+
+def strip_page_footer(lines: list[str], document_id: str, pages: list[Any]) -> list[str]:
+    """Remove the printed footer: revision date, model year line and the page's own folio.
+
+    The model year line is a footer only beside the revision line. A publication notice (the cover
+    of the manual) keeps its revision, which is content there.
+    """
+    values = [line.strip() for line in lines]
+    if any(value.startswith("Publication No.") for value in values):
+        return lines
+    filled = [index for index, value in enumerate(values) if value]
+    dropped = {index for index in filled if _REVISION.match(values[index])}
+    for _ in range(2):
+        for position, index in enumerate(filled):
+            neighbors = filled[max(0, position - 1):position] + filled[position + 1:position + 2]
+            if _MODEL_YEAR.match(values[index]) and dropped.intersection(neighbors):
+                dropped.add(index)
+    code = Path(document_id).stem
+    for index in filled:
+        folio = _FOLIO.match(values[index])
+        if folio and folio.group(1) == code and int(folio.group(2)) in pages:
+            dropped.add(index)
+    return [line for index, line in enumerate(lines) if index not in dropped]
+
+
+def _title_above(lines: list[str], index: int, found: dict[int, str]) -> int | None:
+    """The title whose INFOID the transcription moved below its first sentences or steps.
+
+    The line directly above may be any title text; further up only a title-case title or a
+    ``COMPONENT : Title`` line counts. A heading already found above ends the search.
+    """
+    above = [other for other in range(index - 1, -1, -1) if lines[other].strip()][:4]
+    for distance, other in enumerate(above):
+        value = " ".join(lines[other].split())
+        if other in found or _INFOID.match(value):
+            return None
+        if _is_title_text(value) and (
+            _is_short_title(value) or " : " in value or (distance == 0 and len(value) <= 60)
+        ):
+            return other
+    return None
+
+
+def heading_lines(lines: list[str], version: int = CHUNK_CONTEXT_VERSION) -> dict[int, str]:
     """Heading line indexes and their kind.
 
     ``caps`` is an all-caps chapter, component or sub-topic heading; ``title`` is a subsection
@@ -91,7 +154,12 @@ def heading_lines(lines: list[str]) -> dict[int, str]:
             continue
         following = next((other.strip() for other in lines[index + 1:] if other.strip()), "")
         if _INFOID.match(following):
-            found[index] = TITLE
+            if version <= LEGACY_CONTEXT_VERSION or _is_title_text(value):
+                found[index] = TITLE
+            else:
+                title = _title_above(lines, index, found)
+                if title is not None:
+                    found[title] = TITLE
         elif _is_caps_heading(value):
             found[index] = CAPS
         elif previous is not None and found.get(previous) == CAPS and _is_short_title(value):
@@ -176,9 +244,9 @@ def _starts_new_code(label: str, trail: list[str]) -> bool:
     return not known.intersection(_DTC_CODE.findall(label))
 
 
-def _page_cuts(lines: list[str], trail: list[str]) -> set[int]:
+def _page_cuts(lines: list[str], trail: list[str], version: int) -> set[int]:
     """Switch indexes whose code is neither in the trail nor in a heading above it on the page."""
-    headings = heading_lines(lines)
+    headings = heading_lines(lines, version)
     cuts: set[int] = set()
     for index, label in dtc_switches(lines).items():
         above = [" ".join(lines[other].split()) for other in headings if other < index]
@@ -293,10 +361,12 @@ def _context(record: dict[str, Any], trail: list[str], header: PageHeader | None
     return " > ".join(path + extra)
 
 
-def _contents_records(record: dict[str, Any], context: str) -> list[dict[str, Any]]:
+def _contents_records(record: dict[str, Any], context: str, version: int) -> list[dict[str, Any]]:
     """A contents page in pieces of about `TARGET_CHARS`, each labeled with `context`."""
     pieces: list[list[str]] = [[]]
     for line in str(record.get("text", "")).splitlines():
+        if version > LEGACY_CONTEXT_VERSION:
+            line = _DOT_LEADER.sub(" ", line).rstrip()
         if pieces[-1] and sum(len(item) + 1 for item in pieces[-1]) + len(line) > TARGET_CHARS:
             pieces.append([])
         pieces[-1].append(line)
@@ -307,18 +377,20 @@ def _contents_records(record: dict[str, Any], context: str) -> list[dict[str, An
         if len(bodies) > 1:
             item["id"] = f'{record.get("id")}-c{number:02d}'
         item["text"] = f"{context}\n\n{body}" if body else context
-        item["chunk_context_version"] = CHUNK_CONTEXT_VERSION
+        item["chunk_context_version"] = version
         output.append(item)
     return output
 
 
 def contextualize_records(
     records: list[dict[str, Any]], page_headers: Mapping[str, Mapping[int, PageHeader]] | None = None,
+    version: int = CHUNK_CONTEXT_VERSION,
 ) -> list[dict[str, Any]]:
     """Prefix heading context and split oversized pages; records keep their page and chunk ids.
 
     `page_headers` ({PDF filename: {page: header}}) gives each page the path its running header
     prints; without it, or for a page without a header, the transcription's headings are used.
+    `version` reproduces an earlier format, only to recognize graphs built with it.
     """
     output: list[dict[str, Any]] = []
     trails: dict[str, _Trail] = {}
@@ -326,6 +398,11 @@ def contextualize_records(
     for record in records:
         text = str(record.get("text", ""))
         document = str(record.get("document_id", ""))
+        if version > LEGACY_CONTEXT_VERSION:
+            kept = "\n".join(strip_page_footer(text.splitlines(), document, record.get("pages") or [record.get("page")]))
+            if kept != "\n".join(text.splitlines()):
+                text = kept.strip()
+                record = {**record, "text": text}
         header = _record_header(record, page_headers)
         if header is not None and (header.toc or (header.topic and header.topic != topics.get(document))):
             # A new printed topic (or a contents page) ends the headings carried from earlier pages.
@@ -334,13 +411,13 @@ def contextualize_records(
         trail = trails.setdefault(document, _Trail())
         if header is not None and header.toc:
             # Contents entries are not headings of the pages that follow.
-            output.extend(_contents_records(record, _context(record, [], header)))
+            output.extend(_contents_records(record, _context(record, [], header), version))
             continue
         lines = text.splitlines()
         segments: list[list[str]] = []
-        for part in _cut_at(lines, _page_cuts(lines, trail.items)):
+        for part in _cut_at(lines, _page_cuts(lines, trail.items, version)):
             if sum(len(line) + 1 for line in part) > SPLIT_MIN_CHARS:
-                segments.extend(_split_page(part, heading_lines(part)))
+                segments.extend(_split_page(part, heading_lines(part, version)))
             elif any(line.strip() for line in part):
                 segments.append(part)
         segments = segments or [lines]
@@ -349,7 +426,7 @@ def contextualize_records(
             # Headings that open the segment are part of its own context.
             opening = True
             context = ""
-            headings = heading_lines(segment)
+            headings = heading_lines(segment, version)
             switches = dtc_switches(segment)
             for offset, line in enumerate(segment):
                 value = " ".join(line.split())
@@ -373,6 +450,6 @@ def contextualize_records(
             if len(pieces) > 1:
                 item["id"] = f'{record.get("id")}-c{number:02d}'
             item["text"] = f"{context}\n\n{body}" if context else body
-            item["chunk_context_version"] = CHUNK_CONTEXT_VERSION
+            item["chunk_context_version"] = version
             output.append(item)
     return output

@@ -24,7 +24,7 @@ from .connections import ConnectionSettings, configure_completion_model, configu
 from .documents import INDEXED_DOCUMENTS_FILE, SECTIONING_FORMAT_VERSION
 from .page_headers import PageHeaders, project_page_headers
 from .projects import ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path
-from .chunk_context import contextualize_records
+from .chunk_context import CHUNK_CONTEXT_VERSION, LEGACY_CONTEXT_VERSION, contextualize_records
 from .graph_extraction import configure_graph_extraction
 from .source_metadata import SourceMetadataService
 
@@ -230,7 +230,10 @@ class IndexingService:
                 shutil.rmtree(backup)
             if previous_index:
                 output.replace(backup)
-            result = self.runner([sys.executable, "-m", "graphrag", "index", "--root", str(graph_root), "--verbose"])
+            # The wrapper module repairs GraphRAG's extraction parser (B-25) and then runs the same CLI.
+            result = self.runner([
+                sys.executable, "-m", "automotive_graphrag.graphrag_index", "index", "--root", str(graph_root), "--verbose",
+            ])
             if getattr(result, "stopped", False):
                 raise JobStopped("建圖已由使用者停止")
             if self.runner != self._run:
@@ -441,12 +444,15 @@ class IndexingService:
     @staticmethod
     def graph_input_records(
         records: list[dict[str, Any]], page_headers: PageHeaders | None = None,
+        version: int = CHUNK_CONTEXT_VERSION,
     ) -> list[dict[str, Any]]:
         """Processed page records as GraphRAG input: continuation pages merged, heading context added.
 
         `page_headers` are the PDF running headers (`project_page_headers`) that give each page its path.
         """
-        return contextualize_records(IndexingService._merge_continuation_records(records, page_headers), page_headers)
+        return contextualize_records(
+            IndexingService._merge_continuation_records(records, page_headers), page_headers, version,
+        )
 
     @staticmethod
     def _merge_continuation_records(
@@ -535,15 +541,19 @@ class IndexingService:
         current_records = [json.loads(line) for line in indexed.read_text(encoding="utf-8").splitlines() if line.strip()]
         source_records = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
         legacy_records = IndexingService._merge_continuation_records(source_records)
+        # Compare with the format the graph was built with: a newer format applies at the next
+        # rebuild and must not block queries on an existing graph (F-87).
+        built = max((int(record.get("chunk_context_version") or 0) for record in current_records), default=0)
+        version = CHUNK_CONTEXT_VERSION if built >= CHUNK_CONTEXT_VERSION else LEGACY_CONTEXT_VERSION
         # A graph built before heading context (F-65) or before running-header paths (F-84 method 3)
         # stays usable; the next rebuild adds them. Marking it stale would block every query until
         # then. The checks that do not read the PDFs come first.
         current = IndexingService._without_context_version(current_records)
         if current == IndexingService._without_context_version(legacy_records):
             return False
-        if current == IndexingService._without_context_version(IndexingService.graph_input_records(source_records)):
+        if current == IndexingService._without_context_version(IndexingService.graph_input_records(source_records, version=version)):
             return False
-        expected = IndexingService.graph_input_records(source_records, project_page_headers(project_path))
+        expected = IndexingService.graph_input_records(source_records, project_page_headers(project_path), version)
         return current != IndexingService._without_context_version(expected)
 
     @staticmethod
