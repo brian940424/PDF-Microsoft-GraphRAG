@@ -420,6 +420,8 @@ class PageReviewUiTests(unittest.TestCase):
         self.assertIn("未完成 1 頁", summary("L33-SM3E", str(path), "A 3"))
         self.assertTrue(summary("L33-SM3E", str(path), "B 3").startswith("❌"))
         self.assertEqual(summary("L33-SM3E", None, ""), "")
+        path.write_text(json.dumps({"rotate_clockwise_degrees": 0, "pages": {"A.pdf": [1]}}), encoding="utf-8")
+        self.assertIn("共 1 本 1 頁，不旋轉｜已完成 0 頁", summary("L33-SM3E", str(path), ""))
 
         rerun = self.functions["rerun_listed_pages"]
         (message, *_), = list(rerun("L33-SM3E", None, "", False, None, None))

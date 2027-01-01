@@ -4216,7 +4216,8 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         except (ProjectError, OSError, ValueError) as exc:
             return f"❌ {exc}"
         left = sum(map(len, pending.values()))
-        message = f"共 {len(chosen.pages)} 本 {chosen.total} 頁，送出前順時針轉 {chosen.rotate} 度｜已完成 {chosen.total - left} 頁、未完成 {left} 頁"
+        turn = f"送出前順時針轉 {chosen.rotate} 度" if chosen.rotate else "不旋轉"
+        message = f"共 {len(chosen.pages)} 本 {chosen.total} 頁，{turn}｜已完成 {chosen.total - left} 頁、未完成 {left} 頁"
         return message + (f"：{page_labels(pending)}" if 0 < left <= 50 else "")
 
     def rerun_listed_pages(
