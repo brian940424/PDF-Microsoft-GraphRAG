@@ -139,9 +139,14 @@ class VisionAbort(Exception):
 PageAnalyzer = Callable[[str, int, "str | None", VisionSettings], str]
 
 
-def render_page(page: pymupdf.Page, clip: pymupdf.Rect | None = None, scale: float = RENDER_SCALE) -> str:
-    """Render a page, or the clipped body area, as a Base64-encoded PNG."""
-    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+def render_page(
+    page: pymupdf.Page, clip: pymupdf.Rect | None = None, scale: float = RENDER_SCALE, rotate: int = 0,
+) -> str:
+    """Render a page, or the clipped body area, as a Base64-encoded PNG.
+
+    `rotate` turns the image clockwise by that many degrees; `clip` stays in page coordinates.
+    """
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale).prerotate(rotate), clip=clip, alpha=False)
     return base64.b64encode(pixmap.tobytes("png")).decode("ascii")
 
 

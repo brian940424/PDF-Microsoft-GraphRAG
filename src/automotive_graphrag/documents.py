@@ -23,6 +23,7 @@ from .vision import (
     PageAnalyzer, VisionAbort, VisionSettings, analyze_page, detect_document_language, page_needs_vision, render_page,
     transcription_tokens,
 )
+from .vision_pages import PageList, PageListResult
 
 
 class PdfPage(Protocol):
@@ -121,6 +122,19 @@ class DocumentInfo:
 ProgressCallback = Callable[[int, int, str], None]
 
 INDEXED_DOCUMENTS_FILE = "indexed_documents.json"
+# {PDF filename: {page: text}} of pages transcribed again from a page list, as they were before.
+PREVIOUS_TEXTS_FILE = "vision-rerun-previous.json"
+
+
+@dataclass
+class _VisionRun:
+    """One PDF's pages sent to Vision again."""
+
+    completed: list[int]
+    errors: dict[int, str]
+    replaced_edits: list[int]
+    still_fallback: list[int]
+    abort_reason: str | None = None
 SECTIONING_FORMAT_VERSION = 2
 # Manual page edits and review marks, kept across preprocessing runs.
 PAGE_EDITS_FILE = "page_edits.json"
@@ -795,7 +809,7 @@ class DocumentService:
             language = detect_document_language(
                 self._extract_page_text(document[index], margins) for index in self._report_indices(document_report)
             )
-            image = render_page(page, margins.clip(page))
+            image = render_page(page, margins.clip(page), rotate=self._page_rotation(document_report, page_number))
         finally:
             document.close()
         return self.page_analyzer(image, page_number, language, vision).strip()
@@ -812,14 +826,94 @@ class DocumentService:
         like a re-preprocess would. Setting `stop_event` stops sending new requests and
         saves the pages finished so far.
         """
-        project = self.projects.get(project_id)
-        project_path = self.projects.path_for(project_id)
-        if project_indexing_locked(project_path):
-            raise ProjectError("建圖工作執行中，無法修改頁面內容")
         document_report = self._processed_report(project_id, filename)
         failed_pages = sorted(int(item["page"]) for item in document_report.get("vision_fallback_pages", []))
         if not failed_pages:
             raise ProjectError(f"{filename} 沒有 Vision 失敗的頁面")
+        run = self._transcribe_again(project_id, filename, failed_pages, vision, stop_event, progress_callback)
+        return run.completed, run.still_fallback
+
+    def pending_rerun_pages(
+        self, project_id: str, page_list: PageList, include_completed: bool = False,
+    ) -> dict[str, list[int]]:
+        """The listed pages not yet transcribed with the list's rotation; the whole list is checked first."""
+        pending: dict[str, list[int]] = {}
+        for filename, pages in page_list.pages.items():
+            document_report = self._processed_report(project_id, filename)
+            outside = sorted(set(pages) - set(self._report_page_numbers(document_report)))
+            if outside:
+                raise ProjectError(f"{filename} 第 {'、'.join(map(str, outside))} 頁不在前處理範圍內")
+            done = {} if include_completed else document_report.get("vision_rerun_pages", {})
+            left = [page for page in pages if done.get(str(page)) != page_list.rotate]
+            if left:
+                pending[filename] = left
+        return pending
+
+    def rerun_vision_pages(
+        self, project_id: str, page_list: PageList, vision: VisionSettings,
+        stop_event: threading.Event | None = None,
+        progress_callback: ProgressCallback | None = None,
+        include_completed: bool = False,
+    ) -> PageListResult:
+        """Transcribe the listed pages again, turned by the list's rotation; other pages keep their text (B-30).
+
+        Pages are saved in small batches and noted in the PDF's report (`vision_rerun_pages`), so a
+        stopped or interrupted run continues where it ended; `include_completed` runs them again. A
+        page that fails keeps its text. The new text replaces a manual correction, which is reported.
+        The text every page had before its first rerun is kept in `processed/vision-rerun-previous.json`.
+        """
+        result = PageListResult()
+        pending = self.pending_rerun_pages(project_id, page_list, include_completed)
+        total = sum(map(len, pending.values()))
+        result.skipped = page_list.total - total
+        handled = 0
+        size = max(vision.max_workers, 1) * 2
+        batches = [
+            (filename, pages[start:start + size])
+            for filename, pages in pending.items() for start in range(0, len(pages), size)
+        ]
+        for filename, batch in batches:
+            if stop_event is not None and stop_event.is_set():
+                break
+            callback = None
+            if progress_callback is not None:
+                def callback(done: int, _total: int, name: str, before: int = handled) -> None:
+                    progress_callback(before + done, total, name)
+            run = self._transcribe_again(
+                project_id, filename, batch, vision, stop_event, callback, rotate=page_list.rotate,
+            )
+            if run.completed:
+                result.completed.setdefault(filename, []).extend(run.completed)
+            if run.errors:
+                result.failed.setdefault(filename, {}).update(run.errors)
+            if run.replaced_edits:
+                result.replaced_edits.setdefault(filename, []).extend(run.replaced_edits)
+            handled += len(run.completed) + len(run.errors)
+            if run.abort_reason:
+                result.abort_reason = run.abort_reason
+                break
+        result.remaining = total - handled
+        return result
+
+    @staticmethod
+    def _page_rotation(document_report: Mapping[str, Any], page_number: int) -> int:
+        """Clockwise degrees an earlier page list turned this page by."""
+        return int(document_report.get("vision_rerun_pages", {}).get(str(page_number), 0))
+
+    def _transcribe_again(
+        self, project_id: str, filename: str, pages: list[int], vision: VisionSettings,
+        stop_event: threading.Event | None, progress_callback: ProgressCallback | None,
+        rotate: int | None = None,
+    ) -> "_VisionRun":
+        """Send `pages` of a preprocessed PDF to Vision and save the ones that succeed.
+
+        With `rotate` the pages come from a page list: they are turned, an empty reply counts as a
+        failure and manual edits are replaced. Otherwise edits are kept and flagged.
+        """
+        project_path = self.projects.path_for(project_id)
+        if project_indexing_locked(project_path):
+            raise ProjectError("建圖工作執行中，無法修改頁面內容")
+        document_report = self._processed_report(project_id, filename)
         margins = IgnoredMargins.from_options(document_report)
         document = pymupdf.open(self._source_path(project_id, filename))
         try:
@@ -828,30 +922,33 @@ class DocumentService:
             )
             images: dict[int, str] = {}
             errors: dict[int, str] = {}
-            for page_number in failed_pages:
+            for page_number in pages:
                 page = self._load_page(document, page_number)
                 try:
-                    images[page_number] = render_page(page, margins.clip(page))
+                    turn = self._page_rotation(document_report, page_number) if rotate is None else rotate
+                    images[page_number] = render_page(page, margins.clip(page), rotate=turn)
                 except Exception as exc:
                     errors[page_number] = f"頁面渲染失敗：{exc}"
         finally:
             document.close()
 
         abort = threading.Event()
+        abort_reasons: list[str] = []
 
         def analyze(page_number: int) -> str:
             if (stop_event is not None and stop_event.is_set()) or abort.is_set():
                 raise JobStopped()
             try:
                 return self.page_analyzer(images[page_number], page_number, language, vision)
-            except VisionAbort:
+            except VisionAbort as exc:
                 # The error would repeat on every page (bad key, unknown model).
                 abort.set()
+                abort_reasons.append(str(exc))
                 raise
 
         transcribed: dict[int, str] = {}
         usage: dict[str, Any] = {}
-        total = len(failed_pages)
+        total = len(pages)
         done = total - len(images)
         if progress_callback is not None:
             progress_callback(done, total, filename)
@@ -861,8 +958,10 @@ class DocumentService:
                 page_number = futures[future]
                 try:
                     result = future.result()
-                    transcribed[page_number] = result.strip()
                     add_vision_usage(usage, result)
+                    if rotate is not None and not result.strip():
+                        raise ValueError("Vision 轉寫結果是空白")
+                    transcribed[page_number] = result.strip()
                 except JobStopped:
                     pass
                 except Exception as exc:
@@ -877,6 +976,14 @@ class DocumentService:
         stored_report = next(item for item in report.get("documents", []) if item.get("filename") == filename)
         edits = self._read_edits(project_id)
         document_edits = edits.setdefault(filename, {})
+        replaced_edits: list[int] = []
+        if rotate is not None and transcribed:
+            self._keep_previous_texts(processed_directory, records, filename, transcribed)
+            replaced_edits = [
+                page for page in sorted(transcribed) if "text" in (document_edits.pop(str(page), None) or {})
+            ]
+            stored_report["edited_pages"] = sorted(int(page) for page, value in document_edits.items() if "text" in value)
+            stored_report.setdefault("vision_rerun_pages", {}).update({str(page): rotate for page in sorted(transcribed)})
         for page_number in sorted(transcribed):
             incoming_heading = self._incoming_heading(records, filename, page_number)
             extracted = remove_leading_printed_page_number(transcribed[page_number])
@@ -928,10 +1035,35 @@ class DocumentService:
         self._write_jsonl(processed_directory / "input.jsonl", self._sorted_records(records))
         self._write_edits(project_id, edits)
         self._write_json(processed_directory / "report.json", report)
-        if transcribed and project.status == "INDEXED":
+        if transcribed and self.projects.get(project_id).status == "INDEXED":
             self.projects.update_status(project_id, "STALE")
-        still_failing = [item["page"] for item in stored_report["vision_fallback_pages"]]
-        return sorted(transcribed), still_failing
+        return _VisionRun(
+            completed=sorted(transcribed), errors=dict(sorted(errors.items())), replaced_edits=replaced_edits,
+            still_fallback=[item["page"] for item in stored_report["vision_fallback_pages"]],
+            abort_reason=abort_reasons[0] if abort_reasons else None,
+        )
+
+    @classmethod
+    def _keep_previous_texts(
+        cls, processed_directory: Path, records: list[dict[str, Any]], filename: str, pages: Iterable[int],
+    ) -> None:
+        """Save the text `pages` have now, unless an earlier rerun already saved theirs."""
+        path = processed_directory / PREVIOUS_TEXTS_FILE
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            previous = {}
+        texts = previous.setdefault(filename, {})
+        for page in sorted(pages):
+            page_records = [item for item in records if item.get("document_id") == filename and item.get("page") == page]
+            page_records.sort(key=lambda item: item.get("block_id", ""))
+            texts.setdefault(str(page), "\n\n".join(item.get("text", "") for item in page_records))
+        cls._write_json(path, previous)
+
+    def _view_matrix(self, project_id: str, filename: str, page_number: int) -> pymupdf.Matrix:
+        """Scale for showing a page, turned the way a page list had it transcribed."""
+        turn = self._page_rotation(self._document_reports(project_id).get(filename, {}), page_number)
+        return pymupdf.Matrix(PAGE_RENDER_SCALE, PAGE_RENDER_SCALE).prerotate(turn)
 
     def margin_preview(
         self, project_id: str, filename: str, page_number: int, options: Mapping[str, object],
@@ -962,7 +1094,7 @@ class DocumentService:
                         band * page.derotation_matrix, color=None, fill=MARGIN_PREVIEW_FILL,
                         fill_opacity=MARGIN_PREVIEW_OPACITY, overlay=True,
                     )
-            image = page.get_pixmap(matrix=pymupdf.Matrix(PAGE_RENDER_SCALE, PAGE_RENDER_SCALE), alpha=False).tobytes("png")
+            image = page.get_pixmap(matrix=self._view_matrix(project_id, filename, page_number), alpha=False).tobytes("png")
             return MarginPreview(
                 page=page_number,
                 pages=len(document),
@@ -993,7 +1125,7 @@ class DocumentService:
                     rect * page.derotation_matrix, color=None, fill=EVIDENCE_HIGHLIGHT_FILL,
                     fill_opacity=EVIDENCE_HIGHLIGHT_OPACITY, overlay=True,
                 )
-            return page.get_pixmap(matrix=pymupdf.Matrix(PAGE_RENDER_SCALE, PAGE_RENDER_SCALE), alpha=False).tobytes("png")
+            return page.get_pixmap(matrix=self._view_matrix(project_id, filename, page_number), alpha=False).tobytes("png")
         finally:
             document.close()
 
