@@ -10,7 +10,7 @@ from graphrag.index.workflows import create_base_text_units
 from graphrag_chunking.token_chunker import TokenChunker
 
 from automotive_graphrag.graphrag_index import (
-    name_key, passage_object, patch_entity_merge, patch_generic_titles, patch_graph_extractor,
+    GENERIC_TITLES, name_key, passage_object, patch_entity_merge, patch_generic_titles, patch_graph_extractor,
     patch_text_units, spelling_resolver,
 )
 
@@ -178,6 +178,13 @@ class GraphRagIndexTests(unittest.TestCase):
         self.assertEqual(sorted(merged.loc["BCM", "description"]), ["a", "b", "c"])
         self.assertEqual(sorted(merged.loc["BCM", "text_unit_ids"]), ["u1", "u2", "u3"])
         self.assertEqual(relationships[["source", "target", "weight"]].values.tolist(), [["BCM", "FUSE", 3.0]])
+
+    def test_chapter_names_are_generic_but_intermittent_incident_is_not(self) -> None:
+        self.assertLessEqual({
+            "BASIC INSPECTION", "SYMPTOM DIAGNOSIS", "DTC/CIRCUIT DIAGNOSIS", "DIAGNOSIS AND REPAIR WORKFLOW",
+            "DIAGNOSIS AND REPAIR WORK FLOW", "PERIODIC MAINTENANCE", "PREPARATION",
+        }, GENERIC_TITLES)
+        self.assertNotIn("INTERMITTENT INCIDENT", GENERIC_TITLES)
 
     def test_entity_keeps_descriptions_and_passages_of_every_type(self) -> None:
         self.patch_merge()
