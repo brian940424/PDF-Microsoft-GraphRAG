@@ -230,7 +230,10 @@ class IndexingService:
                 shutil.rmtree(backup)
             if previous_index:
                 output.replace(backup)
-            result = self.runner([sys.executable, "-m", "graphrag", "index", "--root", str(graph_root), "--verbose"])
+            # The wrapper module repairs GraphRAG's extraction parser (B-25) and then runs the same CLI.
+            result = self.runner([
+                sys.executable, "-m", "automotive_graphrag.graphrag_index", "index", "--root", str(graph_root), "--verbose",
+            ])
             if getattr(result, "stopped", False):
                 raise JobStopped("建圖已由使用者停止")
             if self.runner != self._run:

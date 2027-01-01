@@ -26,6 +26,10 @@ class GraphExtractionTests(unittest.TestCase):
         self.assertIn("write STEERING SWITCH, not STEERING SWITCH REPLACEMENT", EXTRACT_GRAPH_PROMPT)
         self.assertIn("Every passage that contains manual content has at least one entity", EXTRACT_GRAPH_PROMPT)
 
+    def test_prompt_explains_torque_callouts_without_units(self) -> None:
+        self.assertIn('Write it as "11 N·m (1.1 kg-m, 8 ft-lb)"', EXTRACT_GRAPH_PROMPT)
+        self.assertIn("Never give a number from inside the parentheses as N·m", EXTRACT_GRAPH_PROMPT)
+
     def test_prompts_keep_variants_and_drop_the_organization_template(self) -> None:
         summary = SUMMARIZE_DESCRIPTIONS_PROMPT.format(max_length=500, entity_name="ECM", description_list="[]")
         report = COMMUNITY_REPORT_PROMPT.format(max_report_length=2000, input_text="Entities")

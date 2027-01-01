@@ -14,6 +14,8 @@ Since v2 (F-87) the extraction, description summary and community report prompts
 variant (engine, transmission, equipment) a value belongs to, contents pages yield no entities,
 and the report prompt describes a service manual: GraphRAG's default asks for legal compliance
 and reputation, which filled the reports with sentences saying the manual has none.
+
+v3 (B-25) explains the unit-less torque callouts of figures: ``11 (1.1, 8)`` was read as 1.1 N·m.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-GRAPH_EXTRACTION_VERSION = "manual-entities-v2"
+GRAPH_EXTRACTION_VERSION = "manual-entities-v3"
 GRAPH_EXTRACTION_PROMPT_PATH = Path("prompts") / "manual_extraction" / "extract_graph.txt"
 SUMMARIZE_PROMPT_PATH = Path("prompts") / "manual_extraction" / "summarize_descriptions.txt"
 COMMUNITY_REPORT_PROMPT_PATH = Path("prompts") / "manual_extraction" / "community_report_graph.txt"
@@ -53,6 +55,8 @@ Given a passage from a technical manual (for example a vehicle service manual or
 Format each entity as ("entity"<|><entity_name><|><entity_type><|><entity_description>)
 
 Extract every component, code, connector, material and value item the passage names, including those that appear only in tables, terminal lists, cautions and notes. A system description page with no actions still has entities: the components and signals it describes. Every passage that contains manual content has at least one entity. The only exception is a table of contents: when the first line of the passage ends with "> CONTENTS", extract nothing and output only <|COMPLETE|>. Do not extract page headers, page numbers, figure identifiers or the manufacturer or brand name alone. Do not make separate entities for single terminal numbers, wire colors, switch positions (such as ON or OFF) or GROUND; put them in the description of the component or connector they belong to.
+
+Figures print a tightening torque beside a bolt or nut as bare numbers such as 11 (1.1, 8) or 7.8 (0.80, 69). The number before the parentheses is the torque in N·m, the first number inside is the same torque in kg-m, and the second inside is in ft-lb, or in in-lb when it is larger than the N·m number. Write it as "11 N·m (1.1 kg-m, 8 ft-lb)" or "7.8 N·m (0.80 kg-m, 69 in-lb)". Never give a number from inside the parentheses as N·m, and do not calculate values the passage does not print. This applies only to torque callouts; keep numbers with a printed unit or a table heading for the unit as they are.
 
 The first line of a passage is its path in the manual. Square brackets after the manual code may name the variant the page applies to: an engine, a transmission or an equipment version, of which one vehicle has only one. EM [VQ35DE] > ... applies to the VQ35DE engine only. Keep entity names free of the variant, but when the path or the passage names one, start each entity_description and relationship_description that gives a value, location, step, condition or cause with it, for example "VQ35DE: tightening torque is 11.3 N·m". Brackets that name a system, function or control unit the page is about, such as [VDC/TCS/ABS], [BCM] or [LDW], are not a variant: do not repeat them in descriptions.
 

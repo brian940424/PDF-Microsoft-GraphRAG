@@ -246,6 +246,7 @@ class IndexingServiceTests(unittest.TestCase):
 
         result = service.build("L33-SM3E")
 
+        self.assertIn(["-m", "automotive_graphrag.graphrag_index", "index"], [command[1:4] for command in runner.commands])
         self.assertEqual(result.status, "INDEXED")
         self.assertEqual(self.store.get("L33-SM3E").status, "INDEXED")
         self.assertTrue((self.store.path_for("L33-SM3E") / "graphrag" / "output" / "entities.parquet").is_file())
