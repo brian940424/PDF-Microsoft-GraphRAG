@@ -544,7 +544,7 @@ class IndexingService:
         # Compare with the format the graph was built with: a newer format applies at the next
         # rebuild and must not block queries on an existing graph (F-87).
         built = max((int(record.get("chunk_context_version") or 0) for record in current_records), default=0)
-        version = CHUNK_CONTEXT_VERSION if built >= CHUNK_CONTEXT_VERSION else LEGACY_CONTEXT_VERSION
+        version = min(max(built, LEGACY_CONTEXT_VERSION), CHUNK_CONTEXT_VERSION)
         # A graph built before heading context (F-65) or before running-header paths (F-84 method 3)
         # stays usable; the next rebuild adds them. Marking it stale would block every query until
         # then. The checks that do not read the PDFs come first.

@@ -83,6 +83,34 @@ class ContextualizeRecordsTests(unittest.TestCase):
         self.assertEqual(old["chunk_context_version"], 3)
         self.assertIn("Revision: July 2013", records[0]["text"])
 
+    def test_engines_printed_as_body_headings_get_their_own_path(self) -> None:
+        header = PageHeader("GENERATOR", "REMOVAL AND INSTALLATION")
+        headers = {
+            "EM.pdf": {1: PageHeader("OIL PAN", "", "QR25DE"), 2: PageHeader("OIL PAN", "", "VQ35DE")},
+            "AV.pdf": {1: header, 2: header, 3: header, 4: PageHeader("SDS")},
+        }
+        records = [
+            _record(1, "GENERATOR\nRemoval and Installation\nQR25DE\nINFOID:1\nTorque 11 (1.1, 8).\nVQ35DE\nTorque 28 (2.9, 21)."),
+            _record(2, "< REMOVAL AND INSTALLATION >\nReplace the generator."),
+            _record(3, "Inspection\nINFOID:2\nCheck the belt."),
+            _record(4, "Starter type."),
+        ]
+
+        result = contextualize_records(records, headers)
+
+        paths = [item["text"].splitlines()[0].split(" > ")[0] for item in result]
+        self.assertEqual(paths, ["AV [QR25DE]", "AV [VQ35DE]", "AV [VQ35DE]", "AV", "AV"])
+        self.assertIn("11 (1.1, 8)", result[0]["text"])
+        self.assertNotIn("28 (2.9, 21)", result[0]["text"])
+        old = contextualize_records(records, headers, version=4)
+        self.assertEqual(len(old), 4)
+        self.assertNotIn("[", old[0]["text"].splitlines()[0])
+
+    def test_bare_engine_label_outside_removal_chapters_is_not_a_heading(self) -> None:
+        headers = {"AV.pdf": {1: PageHeader("IDENTIFICATION"), 2: PageHeader("OIL PAN", "", "VQ35DE")}}
+        result = contextualize_records([_record(1, "Engine serial.\nVQ35DE\nAn engine is shown.\nCVT Number")], headers)
+        self.assertEqual([item["text"].splitlines()[0] for item in result], ["AV > IDENTIFICATION"])
+
     def test_contents_page_keeps_entries_without_dot_leaders(self) -> None:
         records = [_record(1, "PRECAUTION .............. 3\nBASIC INSPECTION ........ 6")]
         text = contextualize_records(records, {"AV.pdf": {1: PageHeader(toc=True)}})[0]["text"]
