@@ -90,6 +90,8 @@ TABLE_BORDER_COVERAGE = 0.9
 TABLE_BORDER_TOLERANCE = 2.0
 # Horizontal rules at least this share of the page width can bound an open-sided table.
 TABLE_RULE_MIN_WIDTH = 0.3
+# Requests per page when the reply stops inside a quotation.
+TRUNCATION_ATTEMPTS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +212,40 @@ def analyze_page(image_base64: str, page_number: int, language: str | None, sett
         payload["reasoning_effort"] = settings.reasoning_effort
     if settings.reasoning_effort in {None, "none"}:
         payload["temperature"] = 0
-    response = _post_json(f"{settings.api_base_url.rstrip('/')}/chat/completions", payload, settings.api_key)
+    url = f"{settings.api_base_url.rstrip('/')}/chat/completions"
+    usages: list[Mapping[str, Any]] = []
+    for _ in range(TRUNCATION_ATTEMPTS):
+        response = _post_json(url, payload, settings.api_key)
+        if isinstance(response, dict) and isinstance(response.get("usage"), Mapping):
+            usages.append(response["usage"])
+        result = _page_result(response, page_number)
+        if not any(ends_in_open_quote(item["data"]) for item in result["content"]):
+            return PageTranscription(serialize_result(result), _total_usage(usages))
+    raise ValueError("Vision 轉寫停在未結束的引號，後面的內容可能遺失")
+
+
+def ends_in_open_quote(text: str) -> bool:
+    """Whether the text stops inside a quotation, as when an unescaped quote ended the JSON string (B-23).
+
+    The figure text ``Perform the "System Diagnosis"`` was transcribed as ``“Perform the``: valid
+    JSON without the rest of the flowchart. Only a word at the very end counts; a sentence mark or
+    a closing bracket after the last quote means the item was finished.
+    """
+    text = text.rstrip()
+    return bool(text) and text[-1].isalnum() and text.rfind("“") > text.rfind("”")
+
+
+def _total_usage(usages: list[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """Token usage of all requests sent for a page."""
+    if len(usages) < 2:
+        return usages[0] if usages else None
+    return {
+        field: sum(int(usage.get(field) or 0) for usage in usages)
+        for field in ("prompt_tokens", "completion_tokens", "total_tokens")
+    }
+
+
+def _page_result(response: Any, page_number: int) -> dict[str, Any]:
     try:
         choice = response["choices"][0]
         content = choice["message"]["content"]
@@ -225,10 +260,7 @@ def analyze_page(image_base64: str, page_number: int, language: str | None, sett
     result = extract_json_object(content, required_key="content") if isinstance(content, str) else None
     if result is None:
         raise ValueError("Vision 模型回傳的不是有效 JSON")
-    usage = response.get("usage")
-    return PageTranscription(
-        serialize_result(validate_result(result, page_number)), usage if isinstance(usage, Mapping) else None,
-    )
+    return validate_result(result, page_number)
 
 
 def _post_json(url: str, payload: dict[str, Any], api_key: str) -> dict[str, Any]:

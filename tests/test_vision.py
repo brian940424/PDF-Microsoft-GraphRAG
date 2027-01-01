@@ -290,6 +290,33 @@ class AnalyzePageTests(unittest.TestCase):
         self.assertEqual(text, "text")
         self.assertEqual((text.usage["prompt_tokens"], text.usage["completion_tokens"]), (1650, 512))
 
+    def analyze_replies(self, *texts: str):
+        replies = [
+            json.dumps({
+                "choices": [{"message": {"content": json.dumps({"page_number": 1, "content": [
+                    {"type": "diagram", "data": text}, {"type": "text", "data": "DETAILED FLOW"},
+                ]})}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+            }).encode() for text in texts
+        ]
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.side_effect = replies
+            return analyze_page("aW1n", 1, None, self.settings), urlopen.call_count
+
+    def test_item_cut_at_an_open_quote_is_requested_again(self) -> None:
+        text, calls = self.analyze_replies("Step 3 (“Perform the", "Step 3 (“Perform the ‘System Diagnosis’.”)")
+        self.assertEqual(calls, 2)
+        self.assertIn("System Diagnosis", text)
+        self.assertEqual((text.usage["prompt_tokens"], text.usage["completion_tokens"]), (200, 20))
+
+    def test_item_cut_at_an_open_quote_twice_is_a_failed_page(self) -> None:
+        with self.assertRaisesRegex(ValueError, "未結束的引號"):
+            self.analyze_replies("6. “Check", "6. “Check")
+
+    def test_finished_items_with_unpaired_quotes_are_accepted(self) -> None:
+        for data in ("Check “C/U TEMP“ of “EPS“.", "“In the above example,", "Press “OK” to start", "Plain text"):
+            self.assertEqual(self.analyze_replies(data)[1], 1, data)
+
     def test_selected_reasoning_effort_is_sent_without_sampling_temperature(self) -> None:
         content = {"page_number": 1, "content": [{"type": "text", "data": "text"}]}
         response = {"choices": [{"message": {"content": json.dumps(content)}}]}
