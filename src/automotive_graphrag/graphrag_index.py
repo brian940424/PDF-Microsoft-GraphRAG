@@ -134,34 +134,49 @@ def name_key(title: str) -> str:
 
 
 def spelled_out(title: str) -> tuple[str, tuple[str, ...]] | None:
-    """The abbreviation and the words of ``ABBREVIATION (FULL NAME)`` when they match letter by letter.
+    """The abbreviation and the words of its full name when a title spells out both, in either order.
 
+    ``BCM (BODY CONTROL MODULE)`` and ``BODY CONTROL MODULE (BCM)`` match letter by letter;
     ``ENGINE (VQ35DE)``, ``ILL (+)`` and ``CAN (L)`` are a part's variants, not full names.
     """
-    match = re.fullmatch(r"([^()]+?)\s*\((.+)\)", title.upper())
-    if match is None:
-        return None
-    words = tuple(re.findall(r"[A-Z0-9]+", match[2]))
-    letters = re.sub(r"[^A-Z0-9]", "", match[1])
+    title = title.upper()
+    if match := re.fullmatch(r"([^()]+?)\s*\((.+)\)", title):
+        if found := _expansion(match[1], match[2]):
+            return found
+    # Two letters in brackets are often a signal's name too: LD is a shield wire, not LEFT DISTANCE (LD).
+    if match := re.fullmatch(r"(.+?)\s*\(([^()]+)\)", title):
+        if len(re.sub(r"[^A-Z0-9]", "", match[2])) > 2:
+            return _expansion(match[2], match[1])
+    return None
+
+
+def _expansion(abbreviation: str, full_name: str) -> tuple[str, tuple[str, ...]] | None:
+    words = tuple(re.findall(r"[A-Z0-9]+", full_name))
+    letters = re.sub(r"[^A-Z0-9]", "", abbreviation)
     initials = {
         "".join(word[0] for word in words),
         "".join(word[0] for word in words if word not in {"A", "AND", "FOR", "IN", "OF", "ON", "THE", "TO", "WITH"}),
     }
-    return (match[1], words) if len(words) > 1 and len(letters) > 1 and letters in initials else None
+    return (abbreviation.strip(), words) if len(words) > 1 and len(letters) > 1 and letters in initials else None
 
 
 def _merge_abbreviations(counts: pd.DataFrame, preferred: dict[str, str]) -> None:
-    """Point ``BCM (BODY CONTROL MODULE)`` and ``BCM`` at one name in `preferred` (B-31)."""
+    """Point ``BCM (BODY CONTROL MODULE)``, ``BODY CONTROL MODULE (BCM)`` and ``BCM`` at one name in `preferred` (B-31)."""
     groups: dict[str, dict[tuple[str, ...], list[tuple[str, str, int]]]] = {}
+    leading: set[tuple[str, ...]] = set()
     for title, count, key in zip(counts["title"], counts["count"], counts["key"]):
         if found := spelled_out(title):
             abbreviation, words = found
             letters = re.sub(r"[^A-Z0-9]", "", abbreviation)
             groups.setdefault(letters, {}).setdefault(words, []).append((name_key(abbreviation), key, count))
+            if title.upper().startswith(abbreviation):
+                leading.add(words)
     frequency = counts.groupby("key")["count"].sum()
     for expansions in groups.values():
-        # Two full names may be two things: only the more frequent one is what the bare abbreviation means.
-        spellings = max(expansions.values(), key=lambda items: sum(count for *_, count in items))
+        # Two full names may be two things, so only one is what the bare abbreviation means: one that
+        # follows the abbreviation as in "BCM (BODY CONTROL MODULE)", then the more frequent one.
+        words = max(expansions, key=lambda item: (item in leading, sum(count for *_, count in expansions[item])))
+        spellings = expansions[words]
         bare = {key for key, _, _ in spellings if key in preferred}
         names = bare or {key for _, key, _ in spellings}
         name = preferred[max(sorted(names), key=lambda key: frequency[key])]
@@ -172,7 +187,7 @@ def _merge_abbreviations(counts: pd.DataFrame, preferred: dict[str, str]) -> Non
 def spelling_resolver(titles: pd.Series) -> Callable[[str], str]:
     """Map a name to the most frequent spelling among `titles`; an unknown name stays as it is.
 
-    An abbreviation and the same abbreviation with its full name in brackets are one name.
+    An abbreviation is one name with the titles that give both it and its full name.
     """
     counts = titles.value_counts(sort=False).rename_axis("title").reset_index(name="count")
     counts["key"] = counts["title"].map(name_key)

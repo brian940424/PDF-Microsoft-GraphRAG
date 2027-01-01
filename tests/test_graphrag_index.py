@@ -161,6 +161,32 @@ class GraphRagIndexTests(unittest.TestCase):
         resolve = spelling_resolver(pd.Series(different))
         self.assertEqual([resolve(title) for title in different], different)
 
+    def test_full_name_with_its_abbreviation_in_brackets_joins_them(self) -> None:
+        resolve = spelling_resolver(pd.Series([
+            "SRS", *["SUPPLEMENTAL RESTRAINT SYSTEM (SRS)"] * 3,
+            "BCM", "BCM (BODY CONTROL MODULE)", "BODY CONTROL MODULE (BCM)",
+            "IPDM E/R", "INTELLIGENT POWER DISTRIBUTION MODULE (ENGINE ROOM) (IPDM E/R)",
+            "HIGH STRENGTH STEEL (HSS)",
+            "PBR", "PBR (POTENTIO BALANCE RESISTOR)", *["POSITION BALANCED RESISTOR (PBR)"] * 3,
+        ]))
+        for title, name in (
+            ("SUPPLEMENTAL RESTRAINT SYSTEM (SRS)", "SRS"),
+            ("BCM (BODY CONTROL MODULE)", "BCM"), ("BODY CONTROL MODULE (BCM)", "BCM"),
+            ("INTELLIGENT POWER DISTRIBUTION MODULE (ENGINE ROOM) (IPDM E/R)", "IPDM E/R"),
+            ("HIGH STRENGTH STEEL (HSS)", "HIGH STRENGTH STEEL (HSS)"),
+            ("PBR (POTENTIO BALANCE RESISTOR)", "PBR"),
+            ("POSITION BALANCED RESISTOR (PBR)", "POSITION BALANCED RESISTOR (PBR)"),
+        ):
+            self.assertEqual(resolve(title), name)
+
+        different = [
+            # LD is also the signal name of a shield wire.
+            "LD", "LEFT DISTANCE (LD)", "VQ35DE", "ENGINE (VQ35DE)", "J/B", "FUSE BLOCK (J/B)",
+            "SRS", "SUPPLEMENTAL RESTRAINT SYSTEM (AIR BAG)", "QR25DE", "DTC INDEX (QR25DE)",
+        ]
+        resolve = spelling_resolver(pd.Series(different))
+        self.assertEqual([resolve(title) for title in different], different)
+
     def test_abbreviation_merge_keeps_every_description_and_passage(self) -> None:
         self.patch_merge()
         columns = ["title", "type", "description", "source_id"]
