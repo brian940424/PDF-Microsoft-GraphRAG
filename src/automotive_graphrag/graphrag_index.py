@@ -1,4 +1,4 @@
-"""Run the GraphRAG CLI with indexing repairs (B-25, F-87).
+"""Run the GraphRAG CLI with indexing repairs (B-25, B-28, F-87).
 
 **Replies.** GraphRAG 3.2 appends the gleaning reply directly to the first reply. The first one ends with
 ``<|COMPLETE|>`` and no ``##``, so the records on both sides of that point become one: the last
@@ -14,6 +14,10 @@ COMPONENT and as SYSTEM). Every title gets its most frequent type before the mer
 **Spelling variants.** Names that differ only in spacing, brackets, hyphens or punctuation
 (``JOINT CONNECTOR-M05`` and ``JOINT CONNECTOR M05``) are one entity under the most frequent
 spelling, and relationship endpoints follow. Signs, decimals and number ranges stay distinct.
+
+**Bare subsection titles.** ``DIAGNOSIS PROCEDURE`` was one entity for 23 manuals, linked to 958
+others. A title without an object gets the one its passage's path names, as in ``P0443 EVAP
+CANISTER PURGE VOLUME CONTROL SOLENOID VALVE DIAGNOSIS PROCEDURE``.
 
 **Split passages.** A record over the chunk size is cut by tokens, and only the first piece kept
 the heading path of `chunk_context`; the later ones lost the manual, engine and topic they belong
@@ -60,6 +64,62 @@ def unify_entity_types(entities: pd.DataFrame) -> pd.DataFrame:
     counts = entities.groupby(["title", "type"], sort=False).size().reset_index(name="count")
     counts = counts.sort_values("count", ascending=False, kind="stable").drop_duplicates("title")
     return entities.assign(type=entities["title"].map(counts.set_index("title")["type"]))
+
+
+# Subsection titles every manual repeats; they name nothing without the part or code they belong to.
+GENERIC_TITLES = frozenset((
+    "ADJUSTMENT", "COMPONENT FUNCTION CHECK", "COMPONENT INSPECTION", "DESCRIPTION", "DIAGNOSIS DESCRIPTION",
+    "DIAGNOSIS PROCEDURE", "DISASSEMBLY", "DISASSEMBLY AND ASSEMBLY", "DTC CONFIRMATION PROCEDURE",
+    "DTC DETECTION LOGIC", "DTC LOGIC", "EXPLODED VIEW", "INSPECTION", "INSPECTION AFTER DISASSEMBLY",
+    "INSPECTION AFTER INSTALLATION", "INSPECTION AFTER REMOVAL", "INSPECTION AND ADJUSTMENT", "INSTALLATION",
+    "REFERENCE VALUE", "REMOVAL", "REMOVAL AND INSTALLATION", "SPECIAL REPAIR REQUIREMENT", "SYSTEM DESCRIPTION",
+    "WIRING DIAGRAM", "WORK FLOW", "WORK PROCEDURE",
+))
+# Path parts that are no object either: chapters and the topics that only hold subtopics.
+_NO_OBJECT = GENERIC_TITLES | {
+    "BASIC INSPECTION", "COMPONENT PARTS", "CONTENTS", "DIAGNOSIS AND REPAIR WORKFLOW", "DTC/CIRCUIT DIAGNOSIS",
+    "ECU DIAGNOSIS INFORMATION",
+    "PERIODIC MAINTENANCE", "PRECAUTION", "PRECAUTIONS", "PREPARATION", "SERVICE DATA AND SPECIFICATIONS (SDS)",
+    "SYMPTOM DIAGNOSIS", "SYSTEM", "UNIT DISASSEMBLY AND ASSEMBLY", "UNIT REMOVAL AND INSTALLATION",
+}
+_ENGINE = re.compile(r"^[A-Z]{2,}\d{2}[A-Z]{2,}$")
+
+
+def passage_object(path: str) -> str:
+    """The part, system or code a passage's path names, or its manual when it names none."""
+    manual, *parts = [part.strip().upper() for part in path.split(" > ")]
+    # "DOOR ASSEMBLY : Removal and Installation" names its object itself.
+    named = [part.split(" : ", 1)[0].strip() for part in parts if " : " in part]
+    for part in (*reversed(named), *parts):
+        if part not in _NO_OBJECT and " : " not in part and not _ENGINE.match(part):
+            return part
+    return manual.split(" [", 1)[0]
+
+
+def patch_generic_titles() -> None:
+    """Name bare subsection titles after the object of their passage; safe to call twice."""
+    extractor = graph_extractor.GraphExtractor
+    original = extractor.__call__
+    if getattr(original, "names_objects", False):
+        return
+
+    async def call(self: Any, text: str, *args: Any, **kwargs: Any) -> tuple[pd.DataFrame, pd.DataFrame]:
+        entities, relationships = await original(self, text, *args, **kwargs)
+        path = heading_path(text)
+        if not path:
+            return entities, relationships
+        owner = passage_object(path)
+
+        def name(title: str) -> str:
+            return f"{owner} {title}" if title in GENERIC_TITLES else title
+
+        return (
+            entities.assign(title=entities["title"].map(name)),
+            relationships.assign(source=relationships["source"].map(name), target=relationships["target"].map(name)),
+        )
+
+    call.names_objects = True
+    extractor.__call__ = call
 
 
 def name_key(title: str) -> str:
@@ -134,6 +194,7 @@ def patch_text_units() -> None:
 
 def apply_patches() -> None:
     patch_graph_extractor()
+    patch_generic_titles()
     patch_entity_merge()
     patch_text_units()
 

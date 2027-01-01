@@ -1,3 +1,4 @@
+import asyncio
 import subprocess
 import sys
 import unittest
@@ -8,7 +9,9 @@ from graphrag.index.operations.extract_graph.graph_extractor import GraphExtract
 from graphrag.index.workflows import create_base_text_units
 from graphrag_chunking.token_chunker import TokenChunker
 
-from automotive_graphrag.graphrag_index import name_key, patch_entity_merge, patch_graph_extractor, patch_text_units
+from automotive_graphrag.graphrag_index import (
+    name_key, passage_object, patch_entity_merge, patch_generic_titles, patch_graph_extractor, patch_text_units,
+)
 
 FIRST = (
     '("entity"<|>GENERATOR<|>COMPONENT<|>Charges the battery)\n##\n'
@@ -48,6 +51,45 @@ class GraphRagIndexTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--root", result.stdout)
+
+    def test_passage_object_is_the_named_part_or_topic(self) -> None:
+        for path, expected in (
+            ("EC [VQ35DE] > DTC/CIRCUIT DIAGNOSIS > P0443 EVAP VALVE > Diagnosis Procedure", "P0443 EVAP VALVE"),
+            ("DLK > REMOVAL AND INSTALLATION > DOOR > DOOR ASSEMBLY : Removal and Installation", "DOOR ASSEMBLY"),
+            ("STR [QR25DE] > REMOVAL AND INSTALLATION > STARTER MOTOR > QR25DE : Exploded View", "STARTER MOTOR"),
+            ("TM > SYSTEM DESCRIPTION > SYSTEM > CVT CONTROL SYSTEM", "CVT CONTROL SYSTEM"),
+            ("CHG [QR25DE] > SYSTEM DESCRIPTION", "CHG"),
+        ):
+            self.assertEqual(passage_object(path), expected)
+
+    def test_bare_subsection_titles_are_named_after_their_passage(self) -> None:
+        reply = (
+            '("entity"<|>DIAGNOSIS PROCEDURE<|>PROCEDURE<|>Steps)\n##\n("entity"<|>FUSE<|>COMPONENT<|>Checked)\n##\n'
+            '("relationship"<|>DIAGNOSIS PROCEDURE<|>FUSE<|>Checks the fuse<|>8)'
+        )
+
+        async def process(self, text, entity_types):
+            return reply
+
+        self.addCleanup(setattr, GraphExtractor, "__call__", GraphExtractor.__call__)
+        self.addCleanup(setattr, GraphExtractor, "_process_document", GraphExtractor._process_document)
+        GraphExtractor._process_document = process
+        patch_generic_titles()
+        patch_generic_titles()
+        extractor = GraphExtractor(model=None, prompt="", max_gleanings=0)
+
+        def titles(text: str) -> tuple[list[str], list[str]]:
+            entities, relationships = asyncio.run(extractor(text, entity_types=[], source_id="u"))
+            return entities["title"].tolist(), relationships["source"].tolist()
+
+        self.assertEqual(
+            titles("PCS > DTC/CIRCUIT DIAGNOSIS > U1000 CAN\n\n1. Check the fuse."),
+            (["U1000 CAN DIAGNOSIS PROCEDURE", "FUSE"], ["U1000 CAN DIAGNOSIS PROCEDURE"]),
+        )
+        self.assertEqual(titles("No path."), (["DIAGNOSIS PROCEDURE", "FUSE"], ["DIAGNOSIS PROCEDURE"]))
+
+        reply = "<|COMPLETE|>"
+        self.assertEqual(titles("PCS > U1000 CAN\n\nNothing."), ([], []))
 
     def patch_merge(self) -> None:
         self.addCleanup(setattr, extract_graph, "_merge_entities", extract_graph._merge_entities)
