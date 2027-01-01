@@ -161,7 +161,7 @@ def _expansion(abbreviation: str, full_name: str) -> tuple[str, tuple[str, ...]]
 
 
 def _merge_abbreviations(counts: pd.DataFrame, preferred: dict[str, str]) -> None:
-    """Point ``BCM (BODY CONTROL MODULE)``, ``BODY CONTROL MODULE (BCM)`` and ``BCM`` at one name in `preferred` (B-31)."""
+    """Point ``BCM (BODY CONTROL MODULE)``, either part alone and the reverse order at one name in `preferred` (B-31)."""
     groups: dict[str, dict[tuple[str, ...], list[tuple[str, str, int]]]] = {}
     leading: set[tuple[str, ...]] = set()
     for title, count, key in zip(counts["title"], counts["count"], counts["key"]):
@@ -172,22 +172,27 @@ def _merge_abbreviations(counts: pd.DataFrame, preferred: dict[str, str]) -> Non
             if title.upper().startswith(abbreviation):
                 leading.add(words)
     frequency = counts.groupby("key")["count"].sum()
-    for expansions in groups.values():
+    for letters, expansions in groups.items():
         # Two full names may be two things, so only one is what the bare abbreviation means: one that
         # follows the abbreviation as in "BCM (BODY CONTROL MODULE)", then the more frequent one.
         words = max(expansions, key=lambda item: (item in leading, sum(count for *_, count in expansions[item])))
         spellings = expansions[words]
         bare = {key for key, _, _ in spellings if key in preferred}
-        names = bare or {key for _, key, _ in spellings}
+        spelled = {key for _, key, _ in spellings}
+        # The chosen full name on its own is the same thing; a longer name such as "... CIRCUIT" is not.
+        full_name = name_key(" ".join(words))
+        if len(letters) > 2 and full_name in preferred:
+            spelled.add(full_name)
+        names = bare or spelled
         name = preferred[max(sorted(names), key=lambda key: frequency[key])]
-        for key in bare | {key for _, key, _ in spellings}:
+        for key in bare | spelled:
             preferred[key] = name
 
 
 def spelling_resolver(titles: pd.Series) -> Callable[[str], str]:
     """Map a name to the most frequent spelling among `titles`; an unknown name stays as it is.
 
-    An abbreviation is one name with the titles that give both it and its full name.
+    An abbreviation is one name with the titles that give both it and its full name, and with that full name.
     """
     counts = titles.value_counts(sort=False).rename_axis("title").reset_index(name="count")
     counts["key"] = counts["title"].map(name_key)

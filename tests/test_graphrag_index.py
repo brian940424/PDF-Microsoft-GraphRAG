@@ -187,6 +187,27 @@ class GraphRagIndexTests(unittest.TestCase):
         resolve = spelling_resolver(pd.Series(different))
         self.assertEqual([resolve(title) for title in different], different)
 
+    def test_full_name_alone_joins_its_abbreviation(self) -> None:
+        resolve = spelling_resolver(pd.Series([
+            "BCM", "BODY CONTROL MODULE (BCM)", *["BODY CONTROL MODULE"] * 4, "BODY CONTROL MODULE CIRCUIT",
+            # No title is the bare abbreviation, so the most frequent spelling names the group.
+            "THROTTLE POSITION SENSOR (TPS)", *["THROTTLE POSITION SENSOR"] * 2, "THROTTLE POSITION SENSOR CIRCUIT",
+            # The full name that was not chosen for TCM stays apart.
+            "TCM", *["TCM (TRANSMISSION CONTROL MODULE)"] * 2, "TCM (TELEMATICS CONTROL MODULE)",
+            "TRANSMISSION CONTROL MODULE", "TELEMATICS CONTROL MODULE",
+            # Two letters are too few, and a full name never seen with its abbreviation has no group.
+            "N/H", "N/H (NORMAL HIGH)", "NORMAL HIGH", "ECM", "ENGINE CONTROL MODULE",
+        ]))
+        for title, name in (
+            ("BODY CONTROL MODULE", "BCM"), ("BODY CONTROL MODULE CIRCUIT", "BODY CONTROL MODULE CIRCUIT"),
+            ("THROTTLE POSITION SENSOR", "THROTTLE POSITION SENSOR"),
+            ("THROTTLE POSITION SENSOR (TPS)", "THROTTLE POSITION SENSOR"),
+            ("THROTTLE POSITION SENSOR CIRCUIT", "THROTTLE POSITION SENSOR CIRCUIT"),
+            ("TRANSMISSION CONTROL MODULE", "TCM"), ("TELEMATICS CONTROL MODULE", "TELEMATICS CONTROL MODULE"),
+            ("NORMAL HIGH", "NORMAL HIGH"), ("ENGINE CONTROL MODULE", "ENGINE CONTROL MODULE"),
+        ):
+            self.assertEqual(resolve(title), name)
+
     def test_abbreviation_merge_keeps_every_description_and_passage(self) -> None:
         self.patch_merge()
         columns = ["title", "type", "description", "source_id"]
