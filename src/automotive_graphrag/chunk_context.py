@@ -30,7 +30,10 @@ stays available so that graphs built with it are still recognized as current.
 Version 5 (F-87) reads the engine from the body when the running header names none: CHG p.32-33
 prints ``QR25DE`` and ``VQ35DE`` as headings inside one topic, so both engines' torques shared one
 passage, and p.7-8 (VQ35DE) still carried ``QR25DE : Component Description``. Such a page is cut
-where the engine changes and its path starts with ``CHG [VQ35DE]``.
+where the engine changes and its path starts with ``CHG [VQ35DE]``. It also joins a passage that
+holds only headings to the next one of the page (B-27): preprocessing starts a section at a line
+such as ``WATER PUMP``, which left ``< REMOVAL AND INSTALLATION >`` as a passage of its own. One in
+seven passages was such a fragment and they took 8% of the passages Basic search retrieved.
 """
 
 from __future__ import annotations
@@ -45,7 +48,8 @@ from .page_headers import PageHeader
 from .sectioning import looks_like_section_heading
 
 CHUNK_CONTEXT_VERSION = 5
-# The first format that labels engines printed only as headings in the body (F-87).
+# The first format that labels engines printed only as headings in the body (F-87) and joins
+# heading-only passages to the text they introduce (B-27).
 ENGINE_HEADING_VERSION = 5
 # The last format without footer removal and sentence checks; older graphs are compared with it.
 LEGACY_CONTEXT_VERSION = 3
@@ -453,6 +457,42 @@ def _contents_records(record: dict[str, Any], context: str, version: int) -> lis
     return output
 
 
+def _split_context(text: str) -> tuple[str, str]:
+    context, separator, body = text.partition("\n\n")
+    return (context, body) if separator and " > " in context and "\n" not in context else ("", text)
+
+
+def _pages(record: dict[str, Any]) -> set[Any]:
+    return set(record.get("pages") or [record.get("page")])
+
+
+def _join_heading_only(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put a passage that holds only headings at the top of the next passage of the same page.
+
+    The next passage keeps its id, pages and path. Headings of another engine, and headings at the
+    end of a page whose text follows on the next one, stay as they are.
+    """
+    output: list[dict[str, Any]] = []
+    for record in reversed(records):
+        following = output[-1] if output else None
+        context, body = _split_context(record["text"])
+        lines = body.splitlines()
+        headings = heading_lines(lines)
+        if (
+            following is not None and following.get("document_id") == record.get("document_id")
+            and _pages(record) <= _pages(following) and not context.endswith(f"> {CONTENTS}")
+            and all(index in headings or not line.strip() or _is_label(" ".join(line.split())) for index, line in enumerate(lines))
+        ):
+            next_context, next_body = _split_context(following["text"])
+            root, next_root = context.split(" > ")[0], next_context.split(" > ")[0]
+            if not next_context.endswith(f"> {CONTENTS}") and ("[" not in root or root == next_root):
+                joined = f"{body.strip()}\n{next_body}".strip()
+                following["text"] = f"{next_context}\n\n{joined}" if next_context else joined
+                continue
+        output.append(record)
+    return output[::-1]
+
+
 def contextualize_records(
     records: list[dict[str, Any]], page_headers: Mapping[str, Mapping[int, PageHeader]] | None = None,
     version: int = CHUNK_CONTEXT_VERSION,
@@ -555,4 +595,4 @@ def contextualize_records(
             item["text"] = f"{context}\n\n{body}" if context else body
             item["chunk_context_version"] = version
             output.append(item)
-    return output
+    return _join_heading_only(output) if version >= ENGINE_HEADING_VERSION else output

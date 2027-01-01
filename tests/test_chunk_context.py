@@ -111,6 +111,25 @@ class ContextualizeRecordsTests(unittest.TestCase):
         result = contextualize_records([_record(1, "Engine serial.\nVQ35DE\nAn engine is shown.\nCVT Number")], headers)
         self.assertEqual([item["text"].splitlines()[0] for item in result], ["AV > IDENTIFICATION"])
 
+    def test_heading_only_passage_joins_the_next_one_of_the_page(self) -> None:
+        header = {"AV.pdf": {page: PageHeader("WATER PUMP", "REMOVAL AND INSTALLATION") for page in (1, 2)}}
+        records = [
+            {**_record(1, "< REMOVAL AND INSTALLATION >\nREMOVAL AND INSTALLATION"), "id": "a"},
+            {**_record(1, "WATER PUMP\nExploded View\nINFOID:1\nThe pump has 3 bolts."), "id": "b"},
+            {**_record(1, "INSPECTION AFTER REMOVAL"), "id": "c"},
+            {**_record(2, "Check the pump for rust."), "id": "d"},
+        ]
+
+        result = contextualize_records(records, header)
+
+        # The heading that ends page 1 stays: its text is on page 2, whose path carries it.
+        self.assertEqual([item["id"] for item in result], ["b", "c", "d"])
+        context, body = result[0]["text"].split("\n\n", 1)
+        self.assertEqual(context, "AV > REMOVAL AND INSTALLATION > WATER PUMP > Exploded View")
+        self.assertTrue(body.startswith("< REMOVAL AND INSTALLATION >\nREMOVAL AND INSTALLATION\nWATER PUMP\n"))
+        self.assertIn("INSPECTION AFTER REMOVAL", result[2]["text"].splitlines()[0])
+        self.assertEqual(len(contextualize_records(records, header, version=4)), 4)
+
     def test_contents_page_keeps_entries_without_dot_leaders(self) -> None:
         records = [_record(1, "PRECAUTION .............. 3\nBASIC INSPECTION ........ 6")]
         text = contextualize_records(records, {"AV.pdf": {1: PageHeader(toc=True)}})[0]["text"]
