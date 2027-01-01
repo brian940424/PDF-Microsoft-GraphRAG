@@ -10,7 +10,8 @@ from graphrag.index.workflows import create_base_text_units
 from graphrag_chunking.token_chunker import TokenChunker
 
 from automotive_graphrag.graphrag_index import (
-    name_key, passage_object, patch_entity_merge, patch_generic_titles, patch_graph_extractor, patch_text_units,
+    name_key, passage_object, patch_entity_merge, patch_generic_titles, patch_graph_extractor,
+    patch_text_units, spelling_resolver,
 )
 
 FIRST = (
@@ -132,6 +133,51 @@ class GraphRagIndexTests(unittest.TestCase):
         self.assertEqual(entities["description"].tolist(), [["a", "b", "c"], ["x"]])
         self.assertEqual(relationships[["source", "target", "weight"]].values.tolist(), [["BCM", "CONNECTOR-M05", 8.0]])
         self.assertEqual(relationships["text_unit_ids"].tolist(), [["u1", "u2"]])
+
+    def test_abbreviation_and_its_full_name_become_one_entity(self) -> None:
+        titles = [
+            *["BCM"] * 5, *["BCM (BODY CONTROL MODULE)"] * 9, "BCM BODY CONTROL MODULE",
+            *["IPDM E/R"] * 2, "IPDM E/R (INTELLIGENT POWER DISTRIBUTION MODULE ENGINE ROOM)",
+            "IPDM ER (INTELLIGENT POWER DISTRIBUTION MODULE (ENGINE ROOM))",
+            "N/H (NORMAL HIGH)",
+            # Another thing with the same letters: only the usual full name joins the abbreviation.
+            "TCM", *["TCM (TRANSMISSION CONTROL MODULE)"] * 3, "TCM (TELEMATICS CONTROL MODULE)",
+        ]
+        resolve = spelling_resolver(pd.Series(titles))
+        for title, name in (
+            ("BCM (BODY CONTROL MODULE)", "BCM"), ("BCM BODY CONTROL MODULE", "BCM"), ("BCM", "BCM"),
+            ("IPDM E/R (INTELLIGENT POWER DISTRIBUTION MODULE ENGINE ROOM)", "IPDM E/R"),
+            ("IPDM ER (INTELLIGENT POWER DISTRIBUTION MODULE (ENGINE ROOM))", "IPDM E/R"),
+            ("N/H (NORMAL HIGH)", "N/H (NORMAL HIGH)"),
+            ("TCM (TRANSMISSION CONTROL MODULE)", "TCM"),
+            ("TCM (TELEMATICS CONTROL MODULE)", "TCM (TELEMATICS CONTROL MODULE)"),
+        ):
+            self.assertEqual(resolve(title), name)
+
+        different = [
+            "ENGINE", "ENGINE (VQ35DE)", "ILL", "ILL (+)", "CAN", "CAN (L)", "BCM", "BCM (BODY CONTROL MODULE) (M18)",
+            "FUSE BLOCK", "FUSE BLOCK (J/B)", "ECM", "ECM (WITH QR25DE)", "MIL", "MIL (TURNS OFF)",
+        ]
+        resolve = spelling_resolver(pd.Series(different))
+        self.assertEqual([resolve(title) for title in different], different)
+
+    def test_abbreviation_merge_keeps_every_description_and_passage(self) -> None:
+        self.patch_merge()
+        columns = ["title", "type", "description", "source_id"]
+        full = "BCM (BODY CONTROL MODULE)"
+        entities = extract_graph._merge_entities([pd.DataFrame([
+            ("BCM", "COMPONENT", "a", "u1"), (full, "SYSTEM", "b", "u2"), ("BCM", "COMPONENT", "c", "u3"),
+            ("FUSE", "COMPONENT", "f", "u1"),
+        ], columns=columns)])
+        relationships = extract_graph._merge_relationships([pd.DataFrame([
+            (full, "FUSE", "r1", "u2", 1.0), ("BCM", "FUSE", "r2", "u3", 2.0), ("BCM", full, "same", "u2", 1.0),
+        ], columns=["source", "target", "description", "source_id", "weight"])])
+
+        merged = entities.set_index("title")
+        self.assertEqual(sorted(merged.index), ["BCM", "FUSE"])
+        self.assertEqual(sorted(merged.loc["BCM", "description"]), ["a", "b", "c"])
+        self.assertEqual(sorted(merged.loc["BCM", "text_unit_ids"]), ["u1", "u2", "u3"])
+        self.assertEqual(relationships[["source", "target", "weight"]].values.tolist(), [["BCM", "FUSE", 3.0]])
 
     def test_entity_keeps_descriptions_and_passages_of_every_type(self) -> None:
         self.patch_merge()

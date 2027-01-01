@@ -133,12 +133,53 @@ def name_key(title: str) -> str:
     return key if re.search(r"[A-Z0-9]", key) else title
 
 
+def spelled_out(title: str) -> tuple[str, tuple[str, ...]] | None:
+    """The abbreviation and the words of ``ABBREVIATION (FULL NAME)`` when they match letter by letter.
+
+    ``ENGINE (VQ35DE)``, ``ILL (+)`` and ``CAN (L)`` are a part's variants, not full names.
+    """
+    match = re.fullmatch(r"([^()]+?)\s*\((.+)\)", title.upper())
+    if match is None:
+        return None
+    words = tuple(re.findall(r"[A-Z0-9]+", match[2]))
+    letters = re.sub(r"[^A-Z0-9]", "", match[1])
+    initials = {
+        "".join(word[0] for word in words),
+        "".join(word[0] for word in words if word not in {"A", "AND", "FOR", "IN", "OF", "ON", "THE", "TO", "WITH"}),
+    }
+    return (match[1], words) if len(words) > 1 and len(letters) > 1 and letters in initials else None
+
+
+def _merge_abbreviations(counts: pd.DataFrame, preferred: dict[str, str]) -> None:
+    """Point ``BCM (BODY CONTROL MODULE)`` and ``BCM`` at one name in `preferred` (B-31)."""
+    groups: dict[str, dict[tuple[str, ...], list[tuple[str, str, int]]]] = {}
+    for title, count, key in zip(counts["title"], counts["count"], counts["key"]):
+        if found := spelled_out(title):
+            abbreviation, words = found
+            letters = re.sub(r"[^A-Z0-9]", "", abbreviation)
+            groups.setdefault(letters, {}).setdefault(words, []).append((name_key(abbreviation), key, count))
+    frequency = counts.groupby("key")["count"].sum()
+    for expansions in groups.values():
+        # Two full names may be two things: only the more frequent one is what the bare abbreviation means.
+        spellings = max(expansions.values(), key=lambda items: sum(count for *_, count in items))
+        bare = {key for key, _, _ in spellings if key in preferred}
+        names = bare or {key for _, key, _ in spellings}
+        name = preferred[max(sorted(names), key=lambda key: frequency[key])]
+        for key in bare | {key for _, key, _ in spellings}:
+            preferred[key] = name
+
+
 def spelling_resolver(titles: pd.Series) -> Callable[[str], str]:
-    """Map a name to the most frequent spelling among `titles`; an unknown name stays as it is."""
+    """Map a name to the most frequent spelling among `titles`; an unknown name stays as it is.
+
+    An abbreviation and the same abbreviation with its full name in brackets are one name.
+    """
     counts = titles.value_counts(sort=False).rename_axis("title").reset_index(name="count")
     counts["key"] = counts["title"].map(name_key)
-    counts = counts.sort_values("count", ascending=False, kind="stable").drop_duplicates("key")
-    preferred = dict(zip(counts["key"], counts["title"]))
+    counts = counts.sort_values("count", ascending=False, kind="stable")
+    first = counts.drop_duplicates("key")
+    preferred = dict(zip(first["key"], first["title"]))
+    _merge_abbreviations(counts, preferred)
     return lambda title: preferred.get(name_key(title), title)
 
 
