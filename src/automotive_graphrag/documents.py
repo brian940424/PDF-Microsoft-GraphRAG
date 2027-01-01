@@ -752,7 +752,7 @@ class DocumentService:
             item.get("document_id") == filename and item.get("page") == page_number
         )]
         if text:
-            sections, _ = split_into_sections(text)
+            sections, _ = split_into_sections(text, self._incoming_heading(records, filename, page_number))
             records.extend(
                 self._page_record(project_id, filename, page_number, section_text, block_number, heading)
                 for block_number, (heading, section_text) in enumerate(sections, start=1)
@@ -769,6 +769,17 @@ class DocumentService:
         if project.status == "INDEXED":
             self.projects.update_status(project_id, "STALE")
         return next(item for item in self.page_reviews(project_id, filename) if item.page == page_number)
+
+    @staticmethod
+    def _incoming_heading(records: list[dict[str, Any]], filename: str, page_number: int) -> str:
+        """The section heading a page continues: that of the last record before it in the same PDF."""
+        previous = [
+            item for item in records
+            if item.get("document_id") == filename and int(item.get("page") or 0) < page_number
+        ]
+        last = max(previous, key=lambda item: (int(item.get("page") or 0), item.get("block_id", "")), default=None)
+        # Records carry their heading as the section name, except the PDF's default section.
+        return last["section_name"] if last and last.get("section_path") != Path(filename).stem else ""
 
     def extract_page_text(
         self, project_id: str, filename: str, page_number: int, vision: VisionSettings | None = None,
@@ -866,15 +877,8 @@ class DocumentService:
         stored_report = next(item for item in report.get("documents", []) if item.get("filename") == filename)
         edits = self._read_edits(project_id)
         document_edits = edits.setdefault(filename, {})
-        stem = Path(filename).stem
         for page_number in sorted(transcribed):
-            previous = [
-                item for item in records
-                if item.get("document_id") == filename and item.get("page") == page_number - 1
-            ]
-            last = max(previous, key=lambda item: item.get("block_id", ""), default=None)
-            # Records carry their heading as the section name, except the PDF's default section.
-            incoming_heading = last["section_name"] if last and last.get("section_path") != stem else ""
+            incoming_heading = self._incoming_heading(records, filename, page_number)
             extracted = remove_leading_printed_page_number(transcribed[page_number])
             sections, _ = split_into_sections(extracted, incoming_heading)
             extracted = "\n\n".join(section_text for _, section_text in sections)

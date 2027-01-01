@@ -61,6 +61,16 @@ class PageReviewTests(unittest.TestCase):
         self.assertTrue(review.edited and review.reviewed)
         self.assertEqual(self.records()[2], "手動補上的空白頁內容")
 
+    def test_saved_page_without_heading_keeps_the_previous_section(self) -> None:
+        self.service.save_page_text("L33-SM3E", "manual.pdf", 1, "COMPONENT PARTS LOCATION\nFirst page body.")
+        # Page 2 is empty; the heading continues across it as in preprocessing.
+        self.service.save_page_text("L33-SM3E", "manual.pdf", 3, "Body continued on a later page.")
+
+        path = self.store.path_for("L33-SM3E") / "processed" / "input.jsonl"
+        sections = {item["page"]: item["section_name"] for item in map(json.loads, path.read_text(encoding="utf-8").splitlines())}
+        self.assertEqual(sections[1], "COMPONENT PARTS LOCATION")
+        self.assertEqual(sections[3], "COMPONENT PARTS LOCATION")
+
     def test_reprocessing_keeps_edits_and_flags_changed_extraction(self) -> None:
         self.service.save_page_text("L33-SM3E", "manual.pdf", 1, "修正後的第一頁")
         self.service.save_page_text("L33-SM3E", "manual.pdf", 3, "第三頁原文")
