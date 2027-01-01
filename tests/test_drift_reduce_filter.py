@@ -1,6 +1,6 @@
 import unittest
 
-from automotive_graphrag.drift_reduce_filter import clean_response_state, has_content, strip_remarks
+from automotive_graphrag.drift_reduce_filter import clean_response_state, gap_remarks, has_content, strip_remarks
 
 
 class StripRemarksTests(unittest.TestCase):
@@ -53,6 +53,32 @@ class StripRemarksTests(unittest.TestCase):
     def test_heading_alone_is_not_content(self):
         self.assertFalse(has_content("# RE0F10E P2814 後續檢查\n\n"))
         self.assertTrue(has_content("控制閥對地檢查符合規格後應檢查間歇性故障"))
+
+
+class GapRemarksTests(unittest.TestCase):
+    def test_detects_gaps_that_the_narrow_filter_keeps(self):
+        for text in (
+            "資料只說要解除固定椅背飾件的 J 形扣，未說明底部、兩側與上緣各自的解除方式。[Data: Sources (6590)]",
+            "資料沒有明說所有情況都必須在讀取自診結果前先登錄。[Data: Sources (8125)]",
+            "ID 登錄未完成是故障碼的可能原因；資料未明文規定讀取自診結果前一律必須先登錄。[Data: Sources (8128)]",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(strip_remarks(text)[1], [])
+                self.assertEqual(len(gap_remarks(text)), 1)
+                self.assertNotIn("Data:", gap_remarks(text)[0])
+
+    def test_returns_the_narrow_filter_clauses_first(self):
+        text = "應檢查間歇性故障；但資料沒有列出如何振動線束。"
+        self.assertEqual(gap_remarks(text), strip_remarks(text)[1])
+
+    def test_ignores_complete_answers(self):
+        for text in (
+            "單純斷接電瓶，資料未要求重新登錄。",
+            "ECM 未提供訊號時，BCM 會記錄故障碼。",
+            "依資料鎖緊螺栓。控制單元未記錄故障碼時結束檢查。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(gap_remarks(text), [])
 
 
 class CleanResponseStateTests(unittest.TestCase):
