@@ -31,6 +31,8 @@ from .source_metadata import SourceMetadataService
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 MetadataBuilder = Callable[[str], object]
+# GraphRAG appends its own log here, relative to the project's `graphrag` directory.
+ENGINE_LOG = Path("logs") / "indexing-engine.log"
 
 
 _PIPELINE_PATTERN = re.compile(r"Starting pipeline with workflows:\s*(.+)")
@@ -230,6 +232,8 @@ class IndexingService:
                 shutil.rmtree(backup)
             if previous_index:
                 output.replace(backup)
+            engine_log = graph_root / ENGINE_LOG
+            log_offset = engine_log.stat().st_size if engine_log.is_file() else 0
             # The wrapper module repairs GraphRAG's extraction parser (B-25) and then runs the same CLI.
             result = self.runner([
                 sys.executable, "-m", "automotive_graphrag.graphrag_index", "index", "--root", str(graph_root), "--verbose",
@@ -253,6 +257,10 @@ class IndexingService:
             status = "INDEXED"
             self.projects.update_status(project_id, status)
             last_message = self._last_message(result) or "GraphRAG index completed"
+            warning = self._failed_items_message(engine_log, log_offset)
+            if warning:
+                last_message = f"{last_message}｜{warning}"
+                self._write_log(f"\n{warning}\n")
             return_code = result.returncode
         except (Exception, JobStopped) as exc:
             # Before `graphrag index` starts, the output is still the previous graph and stays.
@@ -302,6 +310,20 @@ class IndexingService:
         )
         self._write_result(graph_root / "last_index_run.json", indexing_result)
         return indexing_result
+
+    @staticmethod
+    def _failed_items_message(engine_log: Path, offset: int) -> str:
+        """Passages and reports this build lost: GraphRAG logs them and still succeeds (B-29)."""
+        if not engine_log.is_file():
+            return ""
+        passages = reports = 0
+        with engine_log.open("rb") as log:
+            log.seek(offset if engine_log.stat().st_size >= offset else 0)
+            for line in log:
+                passages += b"error extracting graph" in line
+                reports += b"error generating community report" in line
+        failed = [f"{count} {label}" for count, label in ((passages, "個段落抽取失敗"), (reports, "份社群報告產生失敗")) if count]
+        return f"⚠️ {'、'.join(failed)}，內容沒有進入圖譜，詳見 {ENGINE_LOG.as_posix()}；重新建圖會補上" if failed else ""
 
     def recover_interrupted_builds(self) -> list[str]:
         """Mark INDEXING projects whose build process is gone as FAILED.
