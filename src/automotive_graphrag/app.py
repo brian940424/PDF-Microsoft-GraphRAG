@@ -750,6 +750,7 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
     indexing = IndexingService(store, connection_settings=connections)
     indexing.recover_interrupted_builds()
     documents.recover_interrupted_preprocessing()
+    indexing.restore_current_graphs()
     querying = QueryService(store, connection_settings=connections)
     question_sets = QuestionSetService(store, querying)
     reviews = ReviewService(store, question_sets)
@@ -1086,12 +1087,9 @@ def create_app(project_root: str | Path | None = None) -> gr.Blocks:
         if not project_id:
             return workspace_lock_reason(project_id)
         try:
-            project = store.get(project_id)
+            project = indexing.refresh_status(project_id)
         except ProjectError:
             return workspace_lock_reason(project_id)
-        if project.status == "INDEXED" and IndexingService.input_needs_rebuild(store.path_for(project_id)):
-            store.update_status(project_id, "STALE")
-            project = store.get(project_id)
         reason = workspace_lock_reason(project_id)
         if reason:
             if project.status == "STALE":

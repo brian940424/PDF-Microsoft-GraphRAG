@@ -23,7 +23,9 @@ from .cancellation import JobStopped, ProcessStopWatcher, raise_if_stopped
 from .connections import ConnectionSettings, configure_completion_model, configure_embedding_model
 from .documents import INDEXED_DOCUMENTS_FILE, SECTIONING_FORMAT_VERSION
 from .page_headers import PageHeaders, project_page_headers
-from .projects import ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path
+from .projects import (
+    Project, ProjectError, ProjectStore, indexing_lock_held, indexing_lock_path, project_indexing_locked,
+)
 from .chunk_context import CHUNK_CONTEXT_VERSION, LEGACY_CONTEXT_VERSION, contextualize_records
 from .graph_extraction import configure_graph_extraction
 from .source_metadata import SourceMetadataService
@@ -550,6 +552,47 @@ class IndexingService:
             if line.strip()
             for record in (json.loads(line),)
         )
+
+    def refresh_status(self, project_id: str) -> Project:
+        """Make an INDEXED or STALE status agree with the files: queries need INDEXED (B-18).
+
+        A graph whose input is out of date becomes STALE. A STALE project returns to INDEXED when
+        its graph exists, every PDF is in it as last preprocessed, and the input checks pass.
+        """
+        project = self.projects.get(project_id)
+        project_path = self.projects.path_for(project_id)
+        if project.status == "INDEXED" and self.input_needs_rebuild(project_path):
+            return self.projects.update_status(project_id, "STALE")
+        if project.status == "STALE" and self._graph_covers_documents(project_path) and not (
+            self.input_needs_rebuild(project_path)
+        ):
+            return self.projects.update_status(project_id, "INDEXED")
+        return project
+
+    def restore_current_graphs(self) -> None:
+        """At startup, make STALE projects whose graph is current queryable without opening them."""
+        for project in self.projects.list():
+            if project.status == "STALE":
+                try:
+                    self.refresh_status(project.project_id)
+                except (OSError, ValueError, KeyError, TypeError):
+                    # A project with unreadable files stays STALE; it must not stop the app.
+                    continue
+
+    def _graph_covers_documents(self, project_path: Path) -> bool:
+        graph_root = project_path / "graphrag"
+        # input_needs_rebuild cannot judge a project that lacks either input file.
+        if project_indexing_locked(project_path) or not all(path.is_file() for path in (
+            graph_root / "output" / "entities.parquet", graph_root / "input" / "input.jsonl",
+            project_path / "processed" / "input.jsonl",
+        )):
+            return False
+        try:
+            indexed = json.loads((graph_root / INDEXED_DOCUMENTS_FILE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        sources = {path.name for path in (project_path / "source").glob("*") if path.suffix.lower() == ".pdf"}
+        return bool(sources) and sources == set(indexed) and indexed == self._processed_documents(project_path)
 
     @staticmethod
     def input_needs_rebuild(project_path: Path) -> bool:

@@ -68,6 +68,62 @@ class WorkspaceLockTests(unittest.TestCase):
         self.assertIn("目前開啟專案", banner)
         self.assertTrue(all(tab.interactive is True for tab in tabs))
 
+    def built_stale_project(self) -> tuple[ProjectStore, Path]:
+        """A STALE project whose one PDF is in the graph as last preprocessed."""
+        store = ProjectStore(self.root)
+        project = store.path_for("L33-SM3E")
+        record = json.dumps({
+            "id": "p1", "title": "Manual p1", "text": "Body", "document_id": "Manual.pdf", "page": 1, "block_id": "b01",
+            "section_id": "s", "section_name": "S", "section_path": "Manual > S", "sectioning_version": 2,
+        }) + "\n"
+        for folder in ("graphrag/input", "graphrag/output", "processed", "source"):
+            (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / "processed/input.jsonl").write_text(record, encoding="utf-8")
+        (project / "graphrag/input/input.jsonl").write_text(record, encoding="utf-8")
+        (project / "graphrag/output/entities.parquet").write_bytes(b"x")
+        (project / "source/Manual.pdf").write_bytes(b"%PDF")
+        report = {"documents": [{"filename": "Manual.pdf", "status": "PROCESSED", "processed_at": "T1"}]}
+        (project / "processed/report.json").write_text(json.dumps(report), encoding="utf-8")
+        (project / "graphrag/indexed_documents.json").write_text(json.dumps({"Manual.pdf": "T1"}), encoding="utf-8")
+        store.update_status("L33-SM3E", "STALE")
+        return store, project
+
+    def test_stale_project_with_a_current_graph_is_queryable_again(self) -> None:
+        ConnectionSettings(self.root).save("https://api.openai.com/v1", "sk-test-1234")
+        store, _ = self.built_stale_project()
+
+        banner, *_ = self.workspace_tab_states("L33-SM3E")
+
+        self.assertIn("狀態：INDEXED", banner)
+        self.assertEqual([item.project_id for item in store.queryable_projects()], ["L33-SM3E"])
+        # Restarting the admin app restores it too, without opening the project.
+        store.update_status("L33-SM3E", "STALE")
+        create_app(self.root)
+        self.assertEqual(store.get("L33-SM3E").status, "INDEXED")
+
+    def test_stale_project_stays_stale_unless_everything_is_in_the_graph(self) -> None:
+        def write(path: str, text: str):
+            return lambda project: (project / path).write_text(text, encoding="utf-8")
+
+        old = '{"id": "p1", "text": "Body", "document_id": "Manual.pdf", "page": 1}\n'
+        changes = {
+            "pdf preprocessed again": write("graphrag/indexed_documents.json", '{"Manual.pdf": "T0"}'),
+            "pdf not in the graph": write("source/New.pdf", "%PDF"),
+            "removed pdf still in the graph": lambda project: (project / "source/Manual.pdf").unlink(),
+            "no record of the built pdfs": lambda project: (project / "graphrag/indexed_documents.json").unlink(),
+            "no graph": lambda project: (project / "graphrag/output/entities.parquet").unlink(),
+            "no graph input": lambda project: (project / "graphrag/input/input.jsonl").unlink(),
+            "graph input differs": write("graphrag/input/input.jsonl", old.replace("Body", "Other")),
+            "old preprocessing format": write("processed/input.jsonl", old),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                store, project = self.built_stale_project()
+                change(project)
+                self.workspace_tab_states("L33-SM3E")
+                self.assertEqual(store.get("L33-SM3E").status, "STALE")
+                (project / "source/New.pdf").unlink(missing_ok=True)
+
     def test_old_index_with_continued_sections_is_marked_stale(self) -> None:
         store = ProjectStore(self.root)
         store.update_status("L33-SM3E", "INDEXED")
