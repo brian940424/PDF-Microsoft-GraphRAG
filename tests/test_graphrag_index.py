@@ -8,7 +8,7 @@ from graphrag.index.operations.extract_graph.graph_extractor import GraphExtract
 from graphrag.index.workflows import create_base_text_units
 from graphrag_chunking.token_chunker import TokenChunker
 
-from automotive_graphrag.graphrag_index import patch_entity_merge, patch_graph_extractor, patch_text_units
+from automotive_graphrag.graphrag_index import name_key, patch_entity_merge, patch_graph_extractor, patch_text_units
 
 FIRST = (
     '("entity"<|>GENERATOR<|>COMPONENT<|>Charges the battery)\n##\n'
@@ -49,10 +49,50 @@ class GraphRagIndexTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--root", result.stdout)
 
-    def test_entity_keeps_descriptions_and_passages_of_every_type(self) -> None:
+    def patch_merge(self) -> None:
         self.addCleanup(setattr, extract_graph, "_merge_entities", extract_graph._merge_entities)
+        self.addCleanup(setattr, extract_graph, "_merge_relationships", extract_graph._merge_relationships)
         patch_entity_merge()
         patch_entity_merge()
+
+    def test_name_key_joins_spellings_but_not_signs_or_numbers(self) -> None:
+        for left, right in (
+            ("JOINT CONNECTOR-M05", "JOINT CONNECTOR - M05"), ("FUSE [13]", "FUSE 13"), ("10 A FUSE", "10A FUSE"),
+            ("U1000: CAN COMM CIRCUIT", "U1000 CAN COMM CIRCUIT"), ("SPARK PLUG NO.1", "SPARK PLUG NO. 1"),
+            ("HO2S2(B1)", "HO2S2 (B1)"), ("SELF-DIAGNOSIS", "SELF DIAGNOSIS"), ("ILL(-)", "ILL-"),
+        ):
+            self.assertEqual(name_key(left), name_key(right), (left, right))
+        for left, right in (
+            ("ILL+", "ILL-"), ("ILL (-)", "ILL"), ("SPEAKER −", "SPEAKER"), ("8.2", "82"), ("1, 5", "15"), ("1. 5", "15"),
+            ("PINS 2-5", "PINS 2.5"), ("FUSE (1) 3", "FUSE 13"), ("TEMP -40", "TEMP 40"), ("M502*", "M502"),
+            ("△ SWITCH", "▽ SWITCH"), ("–", "(-)"),
+        ):
+            self.assertNotEqual(name_key(left), name_key(right), (left, right))
+
+    def test_spelling_variants_become_one_entity_with_its_relationships(self) -> None:
+        self.patch_merge()
+        columns = ["title", "type", "description", "source_id"]
+        frames = [
+            pd.DataFrame([("CONNECTOR M05", "COMPONENT", "a", "u1"), ("BCM", "COMPONENT", "x", "u1")], columns=columns),
+            pd.DataFrame([("CONNECTOR-M05", "COMPONENT", "b", "u2"), ("CONNECTOR-M05", "COMPONENT", "c", "u3")], columns=columns),
+        ]
+        edge_columns = ["source", "target", "description", "source_id", "weight"]
+        edges = [
+            pd.DataFrame([("BCM", "CONNECTOR M05", "r1", "u1", 5.0)], columns=edge_columns),
+            pd.DataFrame([("BCM", "CONNECTOR-M05", "r2", "u2", 3.0), ("CONNECTOR M05", "CONNECTOR-M05", "same", "u2", 1.0)],
+                         columns=edge_columns),
+        ]
+
+        entities = extract_graph._merge_entities(frames)
+        relationships = extract_graph._merge_relationships(edges)
+
+        self.assertEqual(entities["title"].tolist(), ["CONNECTOR-M05", "BCM"])
+        self.assertEqual(entities["description"].tolist(), [["a", "b", "c"], ["x"]])
+        self.assertEqual(relationships[["source", "target", "weight"]].values.tolist(), [["BCM", "CONNECTOR-M05", 8.0]])
+        self.assertEqual(relationships["text_unit_ids"].tolist(), [["u1", "u2"]])
+
+    def test_entity_keeps_descriptions_and_passages_of_every_type(self) -> None:
+        self.patch_merge()
         frames = [
             pd.DataFrame([("ABS", "COMPONENT", "a", "u1"), ("FUSE", "COMPONENT", "f", "u1")],
                          columns=["title", "type", "description", "source_id"]),

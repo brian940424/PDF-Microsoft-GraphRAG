@@ -1,4 +1,4 @@
-"""Run the GraphRAG CLI with three indexing repairs (B-25).
+"""Run the GraphRAG CLI with indexing repairs (B-25, F-87).
 
 **Replies.** GraphRAG 3.2 appends the gleaning reply directly to the first reply. The first one ends with
 ``<|COMPLETE|>`` and no ``##``, so the records on both sides of that point become one: the last
@@ -11,6 +11,10 @@ cache keys stay the same.
 at the end, so the descriptions and passages of its other types were lost (INTELLIGENT KEY as
 COMPONENT and as SYSTEM). Every title gets its most frequent type before the merge.
 
+**Spelling variants.** Names that differ only in spacing, brackets, hyphens or punctuation
+(``JOINT CONNECTOR-M05`` and ``JOINT CONNECTOR M05``) are one entity under the most frequent
+spelling, and relationship endpoints follow. Signs, decimals and number ranges stay distinct.
+
 **Split passages.** A record over the chunk size is cut by tokens, and only the first piece kept
 the heading path of `chunk_context`; the later ones lost the manual, engine and topic they belong
 to. The path is repeated on them, which makes those pieces longer than the chunk size by the path.
@@ -21,6 +25,8 @@ to. The path is repeated on them, which makes those pieces longer than the chunk
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -56,17 +62,51 @@ def unify_entity_types(entities: pd.DataFrame) -> pd.DataFrame:
     return entities.assign(type=entities["title"].map(counts.set_index("title")["type"]))
 
 
+def name_key(title: str) -> str:
+    """`title` without the spacing and punctuation that manuals vary; equal keys name one entity."""
+    key = title.upper().replace("–", "-")
+    # Two numbers never join: FUSE (1) 3 is not FUSE 13.
+    key = re.sub(r"(?<=\d)[\s()\[\],:.]*[\s()\[\]][\s()\[\],:.]*(?=\d)", "#", key)
+    # A hyphen between words or before a connector number; a sign such as ILL- or TEMP -40 stays.
+    key = re.sub(r"(?<=[A-Z0-9)\]])\s*-\s*(?=[A-Z(\[])|(?<=[A-Z)\]])-(?=\d)", "", key)
+    key = re.sub(r"(?<!\d)[.,:]|[.,:](?!\d)|[\s()\[\]\"]", "", key)
+    return key if re.search(r"[A-Z0-9]", key) else title
+
+
+def spelling_resolver(titles: pd.Series) -> Callable[[str], str]:
+    """Map a name to the most frequent spelling among `titles`; an unknown name stays as it is."""
+    counts = titles.value_counts(sort=False).rename_axis("title").reset_index(name="count")
+    counts["key"] = counts["title"].map(name_key)
+    counts = counts.sort_values("count", ascending=False, kind="stable").drop_duplicates("key")
+    preferred = dict(zip(counts["key"], counts["title"]))
+    return lambda title: preferred.get(name_key(title), title)
+
+
 def patch_entity_merge() -> None:
-    """Merge the entities of a title whatever types the passages gave it; safe to call twice."""
+    """Merge the entities of a title whatever types and spellings the passages gave it; safe to call twice."""
     original = extract_graph._merge_entities
     if getattr(original, "unifies_types", False):
         return
 
+    original_relationships = extract_graph._merge_relationships
+    resolve: Callable[[str], str] = str
+
     def merge_entities(entity_dfs: list[pd.DataFrame]) -> pd.DataFrame:
-        return original([unify_entity_types(pd.concat(entity_dfs, ignore_index=True))])
+        nonlocal resolve
+        entities = pd.concat(entity_dfs, ignore_index=True)
+        resolve = spelling_resolver(entities["title"])
+        return original([unify_entity_types(entities.assign(title=entities["title"].map(resolve)))])
+
+    def merge_relationships(relationship_dfs: list[pd.DataFrame]) -> pd.DataFrame:
+        # GraphRAG merges the entities first, so `resolve` knows their spellings.
+        found = pd.concat(relationship_dfs, ignore_index=True)
+        named = found.assign(source=found["source"].map(resolve), target=found["target"].map(resolve))
+        joined = (named["source"] == named["target"]) & (found["source"] != found["target"])
+        return original_relationships([named[~joined]])
 
     merge_entities.unifies_types = True
     extract_graph._merge_entities = merge_entities
+    extract_graph._merge_relationships = merge_relationships
 
 
 def heading_path(text: str) -> str:
